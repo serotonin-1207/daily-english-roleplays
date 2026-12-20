@@ -155,17 +155,111 @@ function amount(w) {
   if (r.n >= 10 && prev.n >= 10 && r.pct >= 90 && prev.pct >= 90) return cap;
   return 5;
 }
+// Revalidate the published textbook without running the page or its scripts.
+const cacheName = "der.muse.v1";
+let catalog = null,
+  feedBusy = false,
+  lastCheck = 0,
+  feedError = false;
+try {
+  const cached = JSON.parse(localStorage.getItem(cacheName));
+  if (cached?.rows?.length && Array.isArray(cached.core) && Array.isArray(cached.common)) catalog = cached;
+} catch {
+  /* Keep the existing course available. */
+}
+async function refreshMuse(force = false) {
+  if (!window.fetch || typeof Muse === "undefined" || feedBusy || document.hidden) return;
+  const now = Date.now(),
+    morning = day * dayMs; // 00:00 UTC is 09:00 in Seoul.
+  if (!force && lastCheck && now - lastCheck < 30 * 60000 && !(now >= morning && lastCheck < morning))
+    return;
+  if (!force && lastCheck >= morning && catalog?.latest >= iso(day) && !feedError) return;
+  feedBusy = true;
+  lastCheck = now;
+  const abort = new AbortController(),
+    timeout = setTimeout(() => abort.abort(), 12000);
+  try {
+    const response = await fetch("./index.html", {
+      cache: "no-cache",
+      credentials: "omit",
+      signal: abort.signal,
+    });
+    if (!response.ok) throw Error("unavailable");
+    const data = Muse.read(await response.text());
+    if (!catalog || data.latest >= catalog.latest) {
+      catalog = data;
+      try {
+        localStorage.setItem(cacheName, JSON.stringify(data));
+      } catch {
+        /* Use the in-memory copy. */
+      }
+    }
+    feedError = false;
+  } catch {
+    feedError = true;
+  } finally {
+    clearTimeout(timeout);
+    feedBusy = false;
+    if (tab === 0 && !$("settings").open) render();
+  }
+}
+function lessonAt(pos) {
+  return Object.values(state.logs)
+    .reverse()
+    .find((l) => l.pos === pos && l.muse);
+}
+function recommend(pos, w, base) {
+  const prior = lessonAt(pos);
+  if (prior) return prior.muse;
+  if (!catalog || typeof Muse === "undefined" || log().finished || log().task.vocab || log().muse === null)
+    return null;
+  const tier = Muse.level(rate(day - 13, day), rate(day - 13, day, true), state.scores || {});
+  const excluded = new Set(
+    Object.values(state.logs)
+      .filter((l) => l.muse)
+      .map((l) => l.muse.id),
+  );
+  return Muse.pick(catalog, { tier, week: w, base, excluded, cards: state.cards });
+}
+function recommendation(p) {
+  const s = p.muse;
+  if (p.weekly) return "";
+  if (!s) {
+    if (log().muse === null || log().finished || log().task.vocab) return "";
+    return `<div class="inset row"><small>${feedBusy ? "뮤즈의 최신 영어 상황극 확인 중…" : feedError ? "교재를 불러오지 못해 기본 수업으로 진행해요." : "지금 수준에 맞는 새 장면이 없어 기본 수업으로 진행해요."}</small>${feedBusy ? "" : btn("다시 확인", "sync", "small")}</div>`;
+  }
+  const reason = s.hits.length
+    ? "복습할 단어 · " + s.hits.map(esc).join(" / ")
+    : s.theme
+      ? "이번 주 주제와 연결되는 장면"
+      : "문장 길이와 단어 난이도로 선택";
+  return `<section class="panel" aria-label="뮤즈 응용 학습"><div class="row"><span class="mark">뮤즈 응용 · 5분</span><small>${esc(s.date)} · ${typeof Muse === "undefined" ? "맞춤 문답" : esc(Muse.levels[s.tier])}</small></div>
+ <h2 class="gap">${esc(s.title)}</h2>
+ <div class="row gap"><span class="body">${reason}</span>${btn(log().task.muse ? "✓ 다시 연습" : quiet() ? "무음으로 연습" : "대화 연습", "go:8", "primary")}</div>
+ <details class="gap"><summary>선정 기준과 교재 정보</summary>
+ <small>최근 14회차에서 주제와 문장 길이, 어휘 난이도, 단어장의 오답을 비교해요. 복습 기록과 주간 실전 점검 결과가 쌓이면 문장 길이를 조절해요. 학습을 시작한 장면은 유지해요.</small>
+ <small>교재 ${s.batch}회차 ${s.number}번 · ${s.offset + 1}~${s.offset + 2}번째 대사 · ${feedError ? "이전에 저장한 자료 사용" : catalog ? "최신 교재 " + esc(catalog.latest) : "저장된 수업"}</small>
+ ${btn("교재 다시 확인", "sync", "small gap")}</details></section>`;
+}
 function plan() {
   const l = log(),
-    pos = l.pos ?? Math.min(state.next, 83),
-    w = Math.floor(pos / 7),
+    pos = l.pos ?? state.next,
+    w = Math.floor((pos % 84) / 7),
     dow = pos % 7;
   const i = w * 5 + Math.min(4, dow),
     weekly = dow >= 5;
+  const muse = weekly ? null : recommend(pos, w, course[i]);
   const cards = weekly
-    ? Array.from({ length: 5 }, (_, j) => course[w * 5 + j].cards[(w + j) % 3])
+    ? Array.from({ length: 5 }, (_, j) => {
+        const sample = lessonAt(pos - dow + j)?.muse;
+        return sample && (j % 2 === 0 || sample.hits.length)
+          ? sample.card
+          : course[w * 5 + j].cards[(w + j) % 3];
+      })
     : course[i].cards.slice(0, l.size || amount(w));
+  if (muse) cards[2] = muse.card;
   return {
+    muse,
     pos,
     w,
     dow,
@@ -177,10 +271,11 @@ function plan() {
       dow === 5 ? "주간 점검 · " + topics[w] : dow === 6 ? "가벼운 복습 · " + topics[w] : course[i].title,
   };
 }
-function ensure() {
+function ensure(pin = true) {
   const p = plan();
   log().pos ??= p.pos;
   log().size ??= p.cards.length;
+  if (pin && !p.weekly && log().muse === undefined) log().muse = p.muse;
   return p;
 }
 const norm = (s) =>
@@ -323,8 +418,9 @@ function jobs(p) {
       1,
     ],
     ["vocab", p.weekly ? "이번 주 표현 5개 점검" : `오늘의 카드 ${p.cards.length}개`, light ? 3 : 10, 7],
-    ["read", quiet() ? "대화 읽기와 뜻 확인" : "대본 가리고 듣기", light ? 2 : 15, 3],
+    ["read", quiet() ? "대화 읽기와 뜻 확인" : "대본 가리고 듣기", light ? 2 : p.muse ? 10 : 15, 3],
     ["role", quiet() ? "내 대사 타이핑" : "내 역할로 답하기", light ? 2 : 10, 3],
+    ...(p.muse ? [["muse", quiet() ? "뮤즈 응용 · 타이핑" : "뮤즈 응용 · 문답", 5, 8]] : []),
     ...(quiet() || light ? [] : [["chat", phase() === 2 ? "조건 바꿔 GPT와 대화" : "GPT와 역할극", 15, 4]]),
   ];
 }
@@ -340,20 +436,24 @@ function home(p) {
     (!state.settings.configured
       ? `<div class="row inset"><span>교대 근무 중이라면 당번일을 설정하세요.</span>${btn("근무 설정", "prefs")}</div>`
       : "") +
-    `<div class="hero">${art}<span class="mark">${p.w + 1}주차 · ${p.dow + 1}일째</span>
+    `<div class="hero">${art}<span class="mark">${p.pos >= 84 ? "이어 학습 · " : ""}${p.w + 1}주차 · ${p.dow + 1}일째</span>
  <h2>${esc(p.title)}</h2><small>${goals[p.w]}　·　${items.reduce((s, a) => s + a[2], 0)}분</small>
  <p>${quiet() ? "오늘은 소리 없이 공부해요. 회화는 비번에 이어가요." : phase() === 2 ? "둘째 비번이에요. 같은 내용을 다르게 말해 보세요." : "짧게 대답하고 상대에게도 질문해 보세요."}</p>
  <div class="cluster gap">${l.finished ? "<b>✓ 오늘 수업 완료</b>" : next ? btn(next[1] + " 시작", "go:" + next[3], "primary") : btn("오늘 학습 완료", "finish", "primary")}</div></div>
+ ${recommendation(p)}
  ${br || due().length > 25 ? `<div class="inset">밀린 복습은 10분만 해도 괜찮아요. 새 수업은 다음 날 이어 가도 돼요.</div>` : ""}
  <div class="duo"><section class="panel"><div class="row"><h2>오늘 할 일</h2><b>${done} / ${items.length}</b></div>
  <div class="bar"><i style="width:${(done / items.length) * 100}%"></i></div>
  ${items.map(([id, label, m, t], i) => `<div class="row item"><div class="body"><small>${i < 2 ? "오전 10시" : "오후 3시 30분"} · ${m}분</small>${btn(label, "go:" + t, "link")}</div>${btn(l.task[id] ? "✓ 완료" : "완료 표시", "check:" + id, l.task[id] ? "soft small" : "small")}</div>`).join("")}
  ${!l.finished && !next ? btn("오늘 학습 완료", "finish", "primary gap") : ""}
- <small class="gap">${l.finished ? (state.next >= 84 ? "12주 과정을 마쳤어요. 단어장 복습과 다시 연습을 계속할 수 있어요." : "내일 다음 수업이 열려요.") : "마친 항목에 체크하세요. 완료 후 다음 날 진도가 넘어가요."}</small></section>
+ <small class="gap">${l.finished ? (state.next === 84 ? "12주 과정을 마쳤어요. 내일부터 기본 주제를 다시 돌며 새 응용 장면으로 공부해요." : "내일 다음 수업이 열려요.") : "마친 항목에 체크하세요. 완료 후 다음 날 진도가 넘어가요."}</small></section>
  <section class="panel"><div class="row"><h2>오늘의 표현</h2>${btn("카드 열기", "go:7", "small")}</div>
  ${p.cards
    .slice(0, 3)
-   .map(([en, ko]) => `<div class="item"><div class="en">${esc(en)}</div><small>${esc(ko)}</small></div>`)
+   .map(
+     ([en, ko], i) =>
+       `<div class="item">${i === 2 && p.muse ? '<span class="mark">뮤즈 응용</span>' : ""}<div class="en">${esc(en)}</div><small>${esc(ko)}</small></div>`,
+   )
    .join("")}
  <div class="inset"><b>다음 일정</b><small>${[1, 2, 3].map((k) => stamp(day + k) + " " + shift(day + k)).join("  ·  ")}</small></div>
  </section></div><p class="hint">진도와 근무 설정은 이 브라우저에만 저장돼요. 상단에서 타이머를 시작하세요. 화면을 벗어나면 멈춰요.</p>`
@@ -432,21 +532,32 @@ function cards(p) {
   return (
     head(p.weekly ? "이번 주 점검" : "오늘의 카드", `${p.w + 1}주차 · ${p.cards.length}개`) +
     `<p>먼저 영어를 떠올리고 뜻을 눌러 확인하세요. 어려운 표현은 오늘 복습에 추가하세요.</p>
- <section class="panel">${p.cards.map(([e, k], i) => `<details class="item"><summary>${i + 1}. ${esc(k)}</summary><div class="en">${esc(e)}</div><div class="cluster gap">${audio("word:" + i)}${btn("다시 연습", "weak:" + i, "small")}</div></details>`).join("")}
+ <section class="panel">${p.cards.map(([e, k], i) => `<details class="item"><summary>${i + 1}. ${esc(k)} ${i === 2 && p.muse ? '<span class="mark">뮤즈 응용</span>' : ""}</summary><div class="en">${esc(e)}</div><div class="cluster gap">${audio("word:" + i)}${btn("다시 연습", "weak:" + i, "small")}</div></details>`).join("")}
  <small class="gap">학습을 마치면 전체 카드가 단어장에 저장돼요. 새 항목은 내일부터 복습해요.</small></section>${mark("vocab", "카드 학습 완료")}`
   );
 }
 let revealAll = false,
   hideMe = true;
+function currentScene(p) {
+  if (tab === 8 && preview !== null) return lessonAt(preview)?.muse ?? p.scene;
+  return tab === 8 && p.muse ? p.muse : course[preview ?? p.i];
+}
+function contextLines(scene) {
+  if (!scene.full) return "";
+  return `<details class="inset"><summary>상황극 전체 ${scene.full.length}줄 보기</summary>
+ ${quiet() ? "" : btn("전체 상황극 듣기", "full", "small")}
+ ${scene.full.map(([en, ko, me], i) => `<div class="item"><small>${me ? "나" : "상대"} ${i === scene.offset || i === scene.offset + 1 ? "· 오늘의 문답" : ""}</small><b>${esc(en)}</b><small>${esc(ko)}</small></div>`).join("")}</details>`;
+}
 function drill(p) {
-  let scene = course[preview ?? p.i];
+  let scene = currentScene(p);
   return (
     head(
-      quiet() ? "무음 훈련" : "듣기·말하기",
-      `교재 ${Math.ceil(scene.id / 10)}회차 · 상황극 ${((scene.id - 1) % 10) + 1}`,
+      tab === 8 ? "뮤즈 응용 · " + (quiet() ? "무음 훈련" : "문답") : quiet() ? "무음 훈련" : "듣기·말하기",
+      `교재 ${scene.batch ?? Math.ceil(scene.id / 10)}회차 · 상황극 ${scene.number ?? ((scene.id - 1) % 10) + 1}`,
     ) +
     `<section class="panel"><h2>${esc(scene.title)}</h2>
  <p>${quiet() ? "내 대사를 가리고 영어로 직접 입력하세요." : "대본 없이 듣고, 상대 대사를 다시 들은 뒤 내 순서에 대답하세요."}</p>
+ ${contextLines(scene)}
  ${
    quiet()
      ? ""
@@ -465,7 +576,7 @@ function drill(p) {
    .join("")}
  <div class="inset"><b>새로운 상황</b><p>${esc(scene.goal)} ${quiet() ? "영어로 한 줄 적어 보세요." : ""}</p><textarea aria-label="응용 답변" id="variation" placeholder="나만의 답변" rows="2">${esc(log().draft?.[scene.id] || "")}</textarea></div>
  <small>예문 일치는 참고용이에요. 의미가 통하는 다른 표현도 정답일 수 있어요. ${quiet() ? "" : "마이크는 브라우저 음성 인식을 사용하며 음성이 인식 서비스로 전송될 수 있어요."}</small></section>
- ${preview != null && preview !== p.i ? btn("오늘 장면으로 돌아가기", "go:3", "gap") : `<div class="cluster gap">${btn(quiet() ? "읽기 완료" : "듣기 완료", "done:read", "soft")}${btn(quiet() ? "타이핑 완료" : "말하기 완료", "done:role", "primary")}</div>`}`
+ ${tab === 8 ? (preview !== null ? btn("과정표로 돌아가기", "go:5", "gap") : mark("muse", "응용 연습 완료")) : preview != null && preview !== p.i ? btn("오늘 장면으로 돌아가기", "go:3", "gap") : `<div class="cluster gap">${btn(quiet() ? "읽기 완료" : "듣기 완료", "done:read", "soft")}${btn(quiet() ? "타이핑 완료" : "말하기 완료", "done:role", "primary")}</div>`}`
   );
 }
 function compare(i, scene) {
@@ -518,12 +629,19 @@ function chat(p) {
   let extra =
     last == null
       ? ""
-      : course[Math.floor(state.logs[last].pos / 7) * 5 + Math.min(4, state.logs[last].pos % 7)].cards
+      : course[
+          Math.floor((state.logs[last].pos % 84) / 7) * 5 + Math.min(4, state.logs[last].pos % 7)
+        ].cards
           .slice(0, 2)
           .map((c) => c[0])
           .join(" / ");
+  if (last != null && state.logs[last].muse) extra += " / " + state.logs[last].muse.card[0];
   let prompt = `영어 초보인 나와 친구처럼 대화해 줘. 지금 상황은 ‘${p.scene.title}’. 목표는 ${goals[p.w]}야.
-내가 연습할 표현은 ${p.cards.map((c) => c[0]).join(" / ")}.
+내가 연습할 표현은 ${p.cards
+    .filter((c, i) => !p.muse || i !== 2)
+    .map((c) => c[0])
+    .join(" / ")}.
+${p.muse ? `두 번째 연습에서는 ‘${p.muse.title}’ 장면으로 전환해 줘. 네 대사는 “${p.muse.lines.find((l) => !l[2])[0]}”이고, 내가 “${p.muse.card[0]}”를 직접 말하도록 유도해 줘. ${p.muse.lines[0][2] ? "이 장면은 내가 먼저 시작할게." : "네가 먼저 시작해 줘."} 내 답은 미리 말하지 마.` : ""}
 ${phase() === 2 ? "상황을 바꾸고 예상하지 못한 질문을 하나 넣어 줘. " + p.scene.goal : extra ? "지난번에 배운 " + extra + "도 복습할 기회를 줘." : "먼저 반갑게 인사한 뒤 짧은 질문으로 시작해 줘."}
 한 번에 쉬운 영어 한 문장만 천천히 말하고 내 답을 기다려. 내가 막히면 쉬운 영어로 다시 묻고 그 뒤에만 한국어 힌트를 줘. 내가 너에게도 질문하도록 유도해 줘. 다섯 번 주고받은 후 한 문장만 골라 한국어로 교정하고 내가 다시 써 보게 해 줘. 지금 먼저 말을 걸어 줘.`;
   return (
@@ -536,7 +654,10 @@ ${phase() === 2 ? "상황을 바꾸고 예상하지 못한 질문을 하나 넣�
 }
 function route(p) {
   return (
-    head("12주 과정", `${state.next} / 84일 완료`) +
+    head(
+      "12주 과정",
+      `${Math.min(84, state.next)} / 84일 완료${state.next > 84 ? " · 추가 " + (state.next - 84) + "일" : ""}`,
+    ) +
     `<p>매주 새 장면 5일, 점검 1일, 가벼운 복습 1일이에요. 미리 연습해도 진도는 바뀌지 않아요.</p>` +
     topics
       .map(
@@ -546,10 +667,11 @@ function route(p) {
         ) => `<details class="panel" ${p.w === w ? "open" : ""}><summary>${w + 1}주 · ${t}　<small>${Math.min(7, Math.max(0, state.next - 7 * w))} / 7일</small></summary>
  <p>목표 · ${goals[w]}</p>${course
    .slice(w * 5, w * 5 + 5)
-   .map(
-     (s, i) =>
-       `<div class="row item"><span class="body">${w * 7 + i < state.next ? "✓ " : ""}${i + 1}일 · ${esc(s.title)}</span>${btn("연습", "preview:" + (w * 5 + i), "small")}</div>`,
-   )
+   .map((s, i) => {
+     const position = Math.floor(p.pos / 84) * 84 + w * 7 + i;
+     const sample = position === p.pos ? p.muse : lessonAt(position)?.muse;
+     return `<div class="row item"><span class="body">${position < state.next ? "✓ " : ""}${i + 1}일 · ${esc(s.title)}${sample ? `<small>뮤즈 응용 · ${esc(sample.title)}</small>` : ""}</span><div class="cluster">${btn("기본 연습", "preview:" + (w * 5 + i), "small")}${sample ? btn("응용 연습", position === p.pos ? "go:8" : "past:" + position, "small soft") : ""}</div></div>`;
+   })
    .join("")}
  <p>6일 · 핵심 표현 5개 점검<br>7일 · 어려웠던 표현 복습</p></details>`,
       )
@@ -593,7 +715,9 @@ function stats(p) {
 function render() {
   if (tab === 4 && quiet()) tab = 0;
   nav();
-  $("page").innerHTML = [home, review, book, drill, chat, route, stats, cards][tab](plan());
+  const p = plan();
+  if (tab === 8 && !p.muse && preview === null) tab = 0;
+  $("page").innerHTML = [home, review, book, drill, chat, route, stats, cards, drill][tab](p);
   if (tab === 2) list();
 }
 function go(t, i = null) {
@@ -602,7 +726,7 @@ function go(t, i = null) {
   preview = i;
   revealAll = false;
   hideMe = true;
-  if ([3, 4, 7].includes(t)) {
+  if ([3, 4, 7, 8].includes(t) && i === null) {
     ensure();
     save();
   }
@@ -640,7 +764,7 @@ $("prefs").onsubmit = (e) => {
   go(0);
 };
 function complete(id, flag = true) {
-  const p = ensure(),
+  const p = ensure(id !== "review"),
     l = log();
   if (l.finished) {
     go(0);
@@ -656,6 +780,7 @@ function roll() {
   pause();
   save();
   day = today();
+  refreshMuse();
   $("settings").close();
   go(0);
   toast("한국 날짜가 바뀌어 오늘 일정으로 돌아왔어요.");
@@ -667,9 +792,13 @@ document.addEventListener("click", async (e) => {
   let [cmd, a] = el.dataset.action.split(":"),
     n = Number(a),
     p = plan(),
-    scene = course[preview ?? p.i],
+    scene = currentScene(p),
     l = log();
   switch (cmd) {
+    case "sync":
+      refreshMuse(true);
+      toast("최신 교재를 확인하고 있어요.");
+      break;
     case "go":
       go(n);
       break;
@@ -685,7 +814,7 @@ document.addEventListener("click", async (e) => {
     case "finish":
       if (!l.finished && jobs(p).every(([k]) => l.task[k])) {
         l.finished = true;
-        state.next = Math.min(84, p.pos + 1);
+        state.next = p.pos + 1;
         pause();
         touch();
         render();
@@ -694,6 +823,12 @@ document.addEventListener("click", async (e) => {
       break;
     case "preview":
       go(3, n);
+      break;
+    case "past":
+      if (lessonAt(n)) go(8, n);
+      break;
+    case "full":
+      if (!quiet() && scene.full) speak(scene.full.map((l) => l[0]));
       break;
     case "reveal":
       $("solution").hidden = false;
@@ -799,7 +934,7 @@ $("page").oninput = (e) => {
   if (el.id === "variation") {
     let l = log();
     l.draft ??= {};
-    l.draft[course[preview ?? plan().i].id] = el.value;
+    l.draft[currentScene(plan()).id] = el.value;
     touch();
   }
 };
@@ -863,7 +998,12 @@ document.addEventListener("visibilitychange", () => {
       pause();
       touch();
     }
-  } else roll();
+  } else {
+    roll();
+    refreshMuse();
+  }
 });
 setInterval(roll, 15000);
+setInterval(() => refreshMuse(), 60000);
+refreshMuse();
 render();
