@@ -420,8 +420,17 @@ footer{color:var(--muted);font-size:13px;text-align:center;padding:10px 0 0}
 </style>
 </head>
 <body>
+<style>
+  .top-in .mode-switch{flex-wrap:wrap;max-width:100%;border-radius:23px}
+  .study-entry{display:inline-flex;align-items:center;gap:8px;text-decoration:none;color:white;background:#08665d;font-size:14px;font-weight:800;padding:10px 15px;border-radius:99px}
+  .save-study{background:#f0fbf7;color:#08665d;border:1px solid #bae1d5;border-radius:12px;font-size:12px;padding:5px 9px;margin:4px;white-space:normal}
+  .dialogue .who{flex-wrap:wrap}
+  @media(max-width:600px){.top .top-in{gap:8px;padding:10px}.top-in .mode-switch{justify-content:center}.top-in .mode-switch button{padding:6px 9px}.study-entry{padding:8px 12px}}
+</style>
+<script defer src="study-link.js"></script>
 <header class="top" id="topHeader"><div class="top-in">
   <div class="brand">생활 영어 상황극<small>하루 10개씩 모아 복습하는 노트</small></div>
+  <a class="study-entry" href="study.html">오늘의 학습 ↗</a>
   <nav class="mode-switch" aria-label="보기 방식">
     <button id="tabList" class="active" type="button">날짜별 목록</button>
     <button id="tabReview" type="button">복습 모드</button>

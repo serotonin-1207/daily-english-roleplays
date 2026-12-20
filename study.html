@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#07594f" />
+    <meta name="referrer" content="no-referrer" />
+    <title>오늘의 학습 · 생활 영어 상황극</title>
+    <link rel="stylesheet" href="study.css" />
+    <script defer src="course.js"></script>
+    <script defer src="study.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="row frame">
+        <a class="brand" href="./"><b>‹</b> 생활 영어 상황극</a>
+        <div class="cluster">
+          <button id="clock" aria-label="학습 타이머">▷ 시간 측정</button><button id="shift"></button>
+        </div>
+      </div>
+    </header>
+    <div class="frame layout">
+      <aside><nav id="nav" aria-label="학습 메뉴"></nav></aside>
+      <main id="page" tabindex="-1">
+        <noscript>학습 기록과 복습을 사용하려면 자바스크립트를 켜 주세요.</noscript>
+      </main>
+    </div>
+    <dialog id="settings" aria-labelledby="settingTitle">
+      <form id="prefs">
+        <h2 id="settingTitle">내 학습 일정</h2>
+        <p>한국 날짜로 계산해요. 당번에는 무음 과제만 표시하고 이어지는 두 비번에는 회화를 열어요.</p>
+        <label
+          >근무 방식<select id="cycle">
+            <option value="all">일반 · 매일 회화 가능</option>
+            <option value="shift">당번 → 첫 비번 → 둘째 비번</option>
+          </select></label
+        >
+        <div id="rota">
+          <label
+            >당번이었던 날 또는 다음 당번일<input type="date" id="anchor" min="2000-01-01" max="2099-12-31"
+          /></label>
+          <label>팀 번호 (선택)<input id="team" type="number" min="1" max="99" /></label>
+        </div>
+        <label
+          >하루 새 카드 수<select id="limit">
+            <option value="0">기억률에 따라 조절</option>
+            <option value="3">3개</option>
+            <option value="5">5개</option>
+            <option value="7">최대 7개</option>
+            <option value="8">최대 8개</option>
+          </select></label
+        >
+        <small
+          >첫 4주는 최대 5개예요. 설정은 이 브라우저에만 저장돼요. 외부 알림 시간과 근무 기준은 따로
+          관리하세요.</small
+        >
+        <div class="cluster gap">
+          <button type="button" id="dismiss">취소</button><button class="primary">저장하기</button>
+        </div>
+      </form>
+    </dialog>
+    <div role="status" id="notice" hidden></div>
+    <div id="error" role="alert" hidden></div>
+  </body>
+</html>

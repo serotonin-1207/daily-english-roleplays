@@ -1,0 +1,869 @@
+"use strict";
+const $ = (s) => document.getElementById(s),
+  esc = (x) =>
+    String(x).replace(
+      /[&<>"']/g,
+      (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+    );
+const key = "der.study.v1",
+  inbox = "der.study.inbox",
+  dayMs = 86400000;
+const today = () => Math.floor((Date.now() + 9 * 3600000) / dayMs);
+const iso = (d) => new Date(d * dayMs).toISOString().slice(0, 10);
+const stamp = (d) => iso(d).slice(5).replace("-", ".");
+const parse = (s) => Date.parse(s + "T00:00:00Z") / dayMs;
+const topics = [
+  "처음 만나 약속 잡기",
+  "관심사와 초대",
+  "묻고 부탁하기",
+  "근황과 마음 나누기",
+  "동네와 직장 소개",
+  "취향 이야기하기",
+  "여행과 주말 약속",
+  "지난 경험 나누기",
+  "새로운 모임에 참여하기",
+  "함께 계획 세우기",
+  "의견과 이유 말하기",
+  "친구와 자유롭게 대화하기",
+];
+const goals = [
+  "인사하고 되묻기",
+  "두 문장 이어 말하기",
+  "먼저 질문하기",
+  "상대의 말에 반응하기",
+  "30초 자기소개",
+  "취향과 이유 말하기",
+  "약속 정하기",
+  "2분 대화",
+  "3분 대화",
+  "5분 대화",
+  "7분 대화",
+  "10분 자유 대화",
+];
+const paths = [
+  "M3 10L12 3L21 10V21H15V14H9V21H3Z",
+  "M4 11a8 8 0 1 1 2 7M4 4v7h7M12 8v5l3 2",
+  "M4 4H20V21L12 16L4 21Z",
+  "M3 12v-1a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-3v-8h5M3 12h5v8H5a2 2 0 0 1-2-2Z",
+  "M5 4H19Q22 4 22 7V14Q22 17 19 17H11L5 21V17Q2 17 2 14V7Q2 4 5 4ZM7 10h10",
+  "M3 5H21V21H3ZM7 3v5M17 3v5M3 11h18M8 15h1M14 15h1",
+  "M4 4V20H21M9 16v-4M14 16V5M19 16V9",
+];
+const tabs = [
+  "오늘의 학습",
+  "스마트 복습",
+  "내 단어장",
+  "듣기·말하기",
+  "GPT 회화",
+  "12주 과정",
+  "학습 통계",
+];
+const icon = (i) =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[i]}"/></svg>`;
+const btn = (label, action, cl = "") =>
+  `<button type="button" class="${cl}" data-action="${action}">${label}</button>`;
+let day = today(),
+  tab = 0,
+  preview = null,
+  interval = null,
+  noticeTimer,
+  media = 0,
+  voice = null;
+let state = { logs: {}, cards: [], settings: { anchor: null, team: "", limit: 0 }, next: 0, speed: 0.9 };
+function storageError() {
+  $("error").hidden = false;
+  $("error").textContent = "저장 공간을 확인해 주세요. 지금 기록은 새로고침하면 사라질 수 있어요.";
+}
+function save() {
+  try {
+    localStorage.setItem(key, JSON.stringify(state));
+    return true;
+  } catch {
+    storageError();
+    return false;
+  }
+}
+function load() {
+  try {
+    let raw = localStorage.getItem(key);
+    if (raw) state = JSON.parse(raw);
+  } catch {
+    storageError();
+  }
+}
+function toast(msg) {
+  $("notice").textContent = msg;
+  $("notice").hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => ($("notice").hidden = true), 3400);
+}
+load();
+const hash = new URLSearchParams(location.hash.slice(1)),
+  seed = hash.get("duty"),
+  team = hash.get("team") || "";
+if (seed && /^20\d\d-\d\d-\d\d$/.test(seed) && Number.isInteger(parse(seed))) {
+  if (!state.settings.configured) {
+    Object.assign(state.settings, {
+      anchor: parse(seed),
+      team: /^[1-9]\d?$/.test(team) ? team : "",
+      configured: true,
+    });
+    save();
+  }
+  history.replaceState(null, "", location.pathname);
+}
+function phase(d = day) {
+  return state.settings.anchor == null ? 3 : (((d - state.settings.anchor) % 3) + 3) % 3;
+}
+function shift(d = day) {
+  return ["당번", "첫 비번", "둘째 비번", "일반"][phase(d)];
+}
+const quiet = () => phase() === 0;
+const log = () => (state.logs[day] ??= { seconds: 0, ok: 0, total: 0, task: {} });
+const used = () =>
+  Object.keys(state.logs)
+    .map(Number)
+    .filter((d) => state.logs[d].active)
+    .sort((a, b) => b - a);
+function touch() {
+  log().active = true;
+  save();
+}
+function due() {
+  return state.cards
+    .filter((c) => c.due != null && c.due <= day)
+    .sort((a, b) => a.due - b.due || b.wrong - a.wrong);
+}
+function rate(from, to, retention = false) {
+  let ok = 0,
+    n = 0;
+  for (let d = from; d <= to; d++) {
+    let l = state.logs[d];
+    if (l) {
+      ok += retention ? l.kept || 0 : l.ok;
+      n += retention ? l.tested || 0 : l.total;
+    }
+  }
+  return { ok, n, pct: n ? Math.round((100 * ok) / n) : null };
+}
+function amount(w) {
+  const r = rate(day - 6, day, true),
+    prev = rate(day - 13, day - 7, true),
+    cap = w < 4 ? 5 : w < 8 ? 7 : 8;
+  if (state.settings.limit) return Math.min(cap, state.settings.limit);
+  if (due().length > 25 || (r.n >= 10 && r.pct < 80)) return 3;
+  if (r.n >= 10 && prev.n >= 10 && r.pct >= 90 && prev.pct >= 90) return cap;
+  return 5;
+}
+function plan() {
+  const l = log(),
+    pos = l.pos ?? Math.min(state.next, 83),
+    w = Math.floor(pos / 7),
+    dow = pos % 7;
+  const i = w * 5 + Math.min(4, dow),
+    weekly = dow >= 5;
+  const cards = weekly
+    ? Array.from({ length: 5 }, (_, j) => course[w * 5 + j].cards[(w + j) % 3])
+    : course[i].cards.slice(0, l.size || amount(w));
+  return {
+    pos,
+    w,
+    dow,
+    i,
+    weekly,
+    cards,
+    scene: course[i],
+    title:
+      dow === 5 ? "주간 점검 · " + topics[w] : dow === 6 ? "가벼운 복습 · " + topics[w] : course[i].title,
+  };
+}
+function ensure() {
+  const p = plan();
+  log().pos ??= p.pos;
+  log().size ??= p.cards.length;
+  return p;
+}
+const norm = (s) =>
+  s
+    .toLowerCase()
+    .trim()
+    .replace(/[.,?!’'“”]/g, "")
+    .replace(/\s+/g, " ");
+function add(en, ko, weak = false) {
+  const old = state.cards.find((c) => norm(c.en) === norm(en));
+  if (old) {
+    if (weak) {
+      old.weak = true;
+      old.due = day;
+      old.step = 0;
+    }
+    return old;
+  }
+  let c = { en, ko, start: day, due: day + (weak ? 0 : 1), step: 0, weak, wrong: 0 };
+  state.cards.push(c);
+  return c;
+}
+function collect() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(inbox) || "[]");
+    if (arr.length) {
+      arr.forEach(([e, k, f]) => add(e, k, f));
+      if (save()) localStorage.removeItem(inbox);
+      toast(`교재에서 ${arr.length}개를 가져왔어요.`);
+    }
+  } catch {
+    storageError();
+  }
+}
+collect();
+function grade(c, g) {
+  const l = log(),
+    pass = g >= 2;
+  l.total++;
+  if (pass) l.ok++;
+  if (!c.checked && day - c.start >= 7) {
+    c.checked = true;
+    l.tested = (l.tested || 0) + 1;
+    l.kept = (l.kept || 0) + Number(pass);
+  }
+  if (!pass) {
+    c.wrong++;
+    c.weak = true;
+    if (g === 0) c.step = 0;
+    l.retry = [...new Set([...(l.retry || []), state.cards.indexOf(c)])];
+  } else {
+    c.weak = false;
+    c.step = Math.min(7, c.step + g - 1);
+  }
+  c.due = c.step >= 7 ? null : day + (pass ? [1, 2, 4, 7, 16, 30, 30][c.step] : 1);
+  touch();
+  toast(c.due ? "다음 복습 " + stamp(c.due) : "90일 과정의 복습을 마쳤어요.");
+}
+function timerLabel() {
+  let s = log().seconds;
+  $("clock").textContent =
+    (interval ? "Ⅱ " : "▷ ") + (s || interval ? `${Math.floor(s / 60)}분 ${s % 60}초` : "시간 측정");
+}
+function pause() {
+  clearInterval(interval);
+  interval = null;
+  timerLabel();
+}
+$("clock").onclick = () => {
+  if (interval) {
+    pause();
+    save();
+    return;
+  }
+  interval = setInterval(() => {
+    if (!document.hidden) {
+      log().seconds++;
+      timerLabel();
+      if (log().seconds % 10 === 0) touch();
+    }
+  }, 1000);
+  timerLabel();
+};
+function stop() {
+  media++;
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  if (voice) {
+    voice.onresult = voice.onerror = voice.onend = null;
+    voice.abort();
+    voice = null;
+  }
+}
+function speak(list, count = 1) {
+  stop();
+  if (phase(today()) === 0) return;
+  if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+    toast("기기에서 영어 음성을 사용할 수 없어요.");
+    return;
+  }
+  const current = media,
+    queue = Array.from({ length: count }, () => list).flat();
+  function play() {
+    if (current !== media || phase(today()) === 0 || !queue.length) return;
+    let u = new SpeechSynthesisUtterance(queue.shift().replace("→", ". "));
+    u.rate = state.speed;
+    u.lang = "en-US";
+    u.onend = () => setTimeout(play, 450);
+    u.onerror = () => {
+      if (current === media) toast("기기 영어 음성을 확인해 주세요.");
+    };
+    speechSynthesis.speak(u);
+  }
+  play();
+  touch();
+}
+function nav() {
+  $("shift").textContent = (state.settings.team ? state.settings.team + "팀 · " : "") + shift() + " ⚙";
+  $("nav").innerHTML = tabs
+    .map((t, i) =>
+      quiet() && i === 4
+        ? ""
+        : `<button data-action="go:${i}" ${tab === i ? 'aria-current="page"' : ""}>${icon(i)}${i === 3 && quiet() ? "무음 훈련" : t}</button>`,
+    )
+    .join("");
+  timerLabel();
+}
+const head = (s, k = "") => `<div class="row"><h1>${s}</h1><small>${k}</small></div>`;
+const art = `<svg viewBox="0 0 200 160" aria-hidden="true"><g transform="rotate(-10 70 60)"><path fill="#aedfd0" d="M12 39Q12 14 39 14H103Q130 14 130 40V69Q130 92 104 92H62L33 112V91Q12 88 12 69Z"/><path stroke="#0c685c" stroke-width="7" stroke-linecap="round" d="M38 44H101M38 63H79"/></g><g transform="rotate(8 130 100)"><path fill="#ffdc93" d="M75 90Q75 63 101 63H162Q188 63 188 89V110Q188 133 167 133V151L139 133H102Q75 133 75 109Z"/><path stroke="#745524" stroke-width="9" stroke-linecap="round" d="M108 98h.1M130 98h.1M152 98h.1"/></g></svg>`;
+function jobs(p) {
+  const light = p.dow === 6;
+  return [
+    [
+      "review",
+      due().length
+        ? `예정된 복습 ${due().length}개`
+        : state.cards.length
+          ? "지난 표현 떠올리기"
+          : "오늘 표현 미리 보기",
+      light ? 3 : 10,
+      1,
+    ],
+    ["vocab", p.weekly ? "이번 주 표현 5개 점검" : `오늘의 카드 ${p.cards.length}개`, light ? 3 : 10, 7],
+    ["read", quiet() ? "대화 읽기와 뜻 확인" : "대본 가리고 듣기", light ? 2 : 15, 3],
+    ["role", quiet() ? "내 대사 타이핑" : "내 역할로 답하기", light ? 2 : 10, 3],
+    ...(quiet() || light ? [] : [["chat", phase() === 2 ? "조건 바꿔 GPT와 대화" : "GPT와 역할극", 15, 4]]),
+  ];
+}
+function home(p) {
+  let l = log(),
+    items = jobs(p),
+    done = items.filter((a) => l.task[a[0]]).length,
+    next = items.find((a) => !l.task[a[0]]);
+  const last = used().find((d) => d < day),
+    br = last != null && day - last > 2;
+  return (
+    head("오늘의 학습", `${iso(day)} · 한국 시간`) +
+    (!state.settings.configured
+      ? `<div class="row inset"><span>교대 근무 중이라면 당번일을 설정하세요.</span>${btn("근무 설정", "prefs")}</div>`
+      : "") +
+    `<div class="hero">${art}<span class="mark">${p.w + 1}주차 · ${p.dow + 1}일째</span>
+ <h2>${esc(p.title)}</h2><small>${goals[p.w]}　·　${items.reduce((s, a) => s + a[2], 0)}분</small>
+ <p>${quiet() ? "오늘은 소리 없이 공부해요. 회화는 비번에 이어가요." : phase() === 2 ? "둘째 비번이에요. 같은 내용을 다르게 말해 보세요." : "짧게 대답하고 상대에게도 질문해 보세요."}</p>
+ <div class="cluster gap">${l.finished ? "<b>✓ 오늘 수업 완료</b>" : next ? btn(next[1] + " 시작", "go:" + next[3], "primary") : btn("오늘 학습 완료", "finish", "primary")}</div></div>
+ ${br || due().length > 25 ? `<div class="inset">밀린 복습은 10분만 해도 괜찮아요. 새 수업은 다음 날 이어 가도 돼요.</div>` : ""}
+ <div class="duo"><section class="panel"><div class="row"><h2>오늘 할 일</h2><b>${done} / ${items.length}</b></div>
+ <div class="bar"><i style="width:${(done / items.length) * 100}%"></i></div>
+ ${items.map(([id, label, m, t], i) => `<div class="row item"><div class="body"><small>${i < 2 ? "오전 10시" : "오후 3시 30분"} · ${m}분</small>${btn(label, "go:" + t, "link")}</div>${btn(l.task[id] ? "✓ 완료" : "완료 표시", "check:" + id, l.task[id] ? "soft small" : "small")}</div>`).join("")}
+ ${!l.finished && !next ? btn("오늘 학습 완료", "finish", "primary gap") : ""}
+ <small class="gap">${l.finished ? (state.next >= 84 ? "12주 과정을 마쳤어요. 단어장 복습과 다시 연습을 계속할 수 있어요." : "내일 다음 수업이 열려요.") : "마친 항목에 체크하세요. 완료 후 다음 날 진도가 넘어가요."}</small></section>
+ <section class="panel"><div class="row"><h2>오늘의 표현</h2>${btn("카드 열기", "go:7", "small")}</div>
+ ${p.cards
+   .slice(0, 3)
+   .map(([en, ko]) => `<div class="item"><div class="en">${esc(en)}</div><small>${esc(ko)}</small></div>`)
+   .join("")}
+ <div class="inset"><b>다음 일정</b><small>${[1, 2, 3].map((k) => stamp(day + k) + " " + shift(day + k)).join("  ·  ")}</small></div>
+ </section></div><p class="hint">진도와 근무 설정은 이 브라우저에만 저장돼요. 상단에서 타이머를 시작하세요. 화면을 벗어나면 멈춰요.</p>`
+  );
+}
+const audio = (action) => (quiet() ? "" : btn("듣기", action, "small"));
+const mark = (id, label) =>
+  `<div class="row gap">${btn("‹ 오늘의 학습", "go:0")}${btn(log().task[id] ? "✓ 완료 · 돌아가기" : label, "done:" + id, "primary")}</div>`;
+function review(p) {
+  let c = due()[0],
+    retry = false;
+  if (!c && log().retry?.length) {
+    retry = true;
+    c = state.cards[log().retry[0]];
+  }
+  const warmup = state.cards.slice(-3).map((c) => [c.en, c.ko]);
+  const dates = state.cards.filter((c) => c.due > day).map((c) => c.due);
+  return (
+    head("스마트 복습", `예정 ${due().length}개 · 다시 보기 ${log().retry?.length || 0}개`) +
+    (c
+      ? `<section class="panel center"><span class="mark">${retry ? "오늘 틀린 표현 다시 보기" : stamp(c.due) + " 복습 · " + (c.step + 1) + "단계"}</span>
+ <div class="prompt">${esc(c.ko)}</div><p>${quiet() ? "화면을 보고 영어로 떠올려 보세요." : "5초 안에 영어로 답해 보세요."}</p>
+ <input id="guess" placeholder="영어 답 입력 (선택)" aria-label="복습 답" autocomplete="off"><div class="gap">${btn("정답 확인", "reveal", "primary")}</div>
+ <div id="solution" hidden><div class="en gap">${esc(c.en)} ${audio("readCard:" + state.cards.indexOf(c))}</div><p>답과 비교한 뒤 기억한 정도를 골라 주세요.</p>
+ <div class="cluster gap" style="justify-content:center">${retry ? btn("다시 확인했어요 · 내일 복습", "retry", "primary") : ["모름", "어려움", "기억남", "쉬움"].map((t, i) => btn(t, "grade:" + i, i > 1 ? "soft" : "")).join("")}</div></div></section>`
+      : `<section class="panel"><h2>오늘 예정된 복습이 없어요</h2><p>${dates.length ? "다음 복습은 " + stamp(Math.min(...dates)) + "이에요." : "첫날에는 오늘 표현을 미리 익히세요."} 뜻을 보고 영어를 떠올리세요.</p>
+ ${(warmup.length ? warmup : p.cards.slice(0, 3)).map(([en, ko]) => `<details class="item"><summary>${esc(ko)}</summary><b class="en">${esc(en)}</b></details>`).join("")}</section>`) +
+    mark("review", "복습 마치기") +
+    `<div class="panel"><h3>복습 간격</h3><p>기본 일정은 학습 1 · 3 · 7 · 14 · 30 · 60 · 90일 뒤예요. 늦게 풀면 실제 복습일부터 다음 간격을 계산해요. 모르면 처음부터, 어려우면 같은 단계로 내일 다시 봐요. 쉬우면 한 단계를 건너뛰어요.</p></div>`
+  );
+}
+function book() {
+  return (
+    head("내 단어장", state.cards.length + "개 저장") +
+    `<section class="panel"><details><summary>＋ 단어 또는 표현 추가</summary><form id="newCard"><label>영어<input required maxlength="300" name="english"></label><label>한국어 뜻<input required maxlength="300" name="korean"></label><button class="primary">저장하고 내일부터 복습</button></form></details>
+ <p class="hint">교재의 NGSL 단어와 대사, 오늘의 카드, 틀린 문제를 한곳에 모아요.</p></section>
+ <section class="panel"><input id="filter" type="search" aria-label="단어 검색" placeholder="영어 또는 한국어 검색"><label class="cluster"><input type="checkbox" id="weak">어려운 항목만</label><div id="entries"></div></section>`
+  );
+}
+function list() {
+  const q = $("filter").value.toLowerCase();
+  $("entries").innerHTML =
+    state.cards
+      .map((c, i) => ({ ...c, i }))
+      .reverse()
+      .filter((c) => (!$("weak").checked || c.weak) && (c.en + " " + c.ko).toLowerCase().includes(q))
+      .map(
+        (
+          c,
+        ) => `<div class="row item"><div class="body"><small>${c.weak ? "다시 연습 · " : ""}${c.due == null ? "장기 복습 완료" : c.due <= day ? "복습할 차례" : "다음 복습 " + stamp(c.due)} · 오답 ${c.wrong}회</small><div class="en">${esc(c.en)}</div>${esc(c.ko)}</div>
+ ${audio("readCard:" + c.i)}${btn("오늘 복습", "again:" + c.i, "small")}${btn("삭제", "remove:" + c.i, "small")}</div>`,
+      )
+      .join("") || "<p>표시할 카드가 없어요.</p>";
+}
+function weeklyTest(p) {
+  const answers = log().exam || {},
+    attempts = Object.keys(answers).length;
+  return (
+    head("주간 점검", topics[p.w]) +
+    `<section class="panel"><div class="row"><h2>뜻을 보고 영어로 떠올리세요</h2><span class="mark">${Object.values(answers).filter(Boolean).length} / 5 성공</span></div>
+ <p>각 답변을 펼쳐 스스로 평가하세요. 막힌 표현은 오늘의 복습에 들어가요.</p>
+ ${p.cards
+   .map(
+     (
+       [e, k],
+       i,
+     ) => `<details class="item"><summary>${i + 1}. ${esc(k)}　${i in answers ? (answers[i] ? "✓ 성공" : "다시 연습") : ""}</summary><div class="en">${esc(e)}</div>
+ <div class="cluster gap">${audio("word:" + i)}${i in answers ? "" : btn("막혔어요", "miss:" + i) + btn("기억났어요", "hit:" + i, "soft")}</div></details>`,
+   )
+   .join("")}
+ </section>${attempts === 5 ? mark("vocab", "점검 완료") : btn("오늘의 학습으로", "go:0", "gap")}`
+  );
+}
+function cards(p) {
+  if (p.dow === 5) return weeklyTest(p);
+  return (
+    head(p.weekly ? "이번 주 점검" : "오늘의 카드", `${p.w + 1}주차 · ${p.cards.length}개`) +
+    `<p>먼저 영어를 떠올리고 뜻을 눌러 확인하세요. 어려운 표현은 오늘 복습에 추가하세요.</p>
+ <section class="panel">${p.cards.map(([e, k], i) => `<details class="item"><summary>${i + 1}. ${esc(k)}</summary><div class="en">${esc(e)}</div><div class="cluster gap">${audio("word:" + i)}${btn("다시 연습", "weak:" + i, "small")}</div></details>`).join("")}
+ <small class="gap">학습을 마치면 전체 카드가 단어장에 저장돼요. 새 항목은 내일부터 복습해요.</small></section>${mark("vocab", "카드 학습 완료")}`
+  );
+}
+let revealAll = false,
+  hideMe = true;
+function drill(p) {
+  let scene = course[preview ?? p.i];
+  return (
+    head(
+      quiet() ? "무음 훈련" : "듣기·말하기",
+      `교재 ${Math.ceil(scene.id / 10)}회차 · 상황극 ${((scene.id - 1) % 10) + 1}`,
+    ) +
+    `<section class="panel"><h2>${esc(scene.title)}</h2>
+ <p>${quiet() ? "내 대사를 가리고 영어로 직접 입력하세요." : "대본 없이 듣고, 상대 대사를 다시 들은 뒤 내 순서에 대답하세요."}</p>
+ ${
+   quiet()
+     ? ""
+     : `<div class="cluster gap">${btn("▶ 전체 듣기", "play", "primary")}${btn("상대만 듣기", "other")}${btn("정지", "stop")}
+ <select aria-label="재생 속도" id="speed" style="width:auto">${[0.65, 0.8, 0.9, 1, 1.2].map((n) => `<option value="${n}" ${n === state.speed ? "selected" : ""}>${n}배속</option>`).join("")}</select>
+ <select aria-label="반복" id="repeat" style="width:auto"><option value="1">1회</option><option value="2">2회 반복</option><option value="3">3회 반복</option></select></div>`
+ }
+ <div class="cluster gap">${btn(revealAll ? "대본 가리기" : "대본 보기", "script", "soft")}${btn(hideMe ? "내 대사 보기" : "내 대사 가리기", "mine")}</div>
+ ${scene.lines
+   .map(
+     ([en, ko, m], i) => `<div class="inset ${m ? "mine" : ""}">
+ <div class="row"><b>${m ? "나" : "상대"} · ${i + 1}</b><div class="cluster">${audio("line:" + i)}${btn("＋ 단어장", "star:" + i, "small")}</div></div>
+ ${m ? `<p>${esc(ko)}</p><input id="answer${i}" aria-label="대사 ${i + 1} 영어 답" autocomplete="off" placeholder="영어로 답하기"><div class="cluster">${btn("예문과 비교", "compare:" + i, "small")}${quiet() ? "" : btn("마이크로 답하기", "mic:" + i, "small")}</div><small role="status" id="result${i}"></small>` : ""}
+ <details id="detail${i}" class="gap" data-mine="${m}" ${m ? (!hideMe ? "open" : "") : revealAll || quiet() ? "open" : ""}><summary>${m ? "예시 답변" : "대사와 뜻"}</summary><div class="en">${esc(en)}</div>${m ? "" : esc(ko)}</details></div>`,
+   )
+   .join("")}
+ <div class="inset"><b>새로운 상황</b><p>${esc(scene.goal)} ${quiet() ? "영어로 한 줄 적어 보세요." : ""}</p><textarea aria-label="응용 답변" id="variation" placeholder="나만의 답변" rows="2">${esc(log().draft?.[scene.id] || "")}</textarea></div>
+ <small>예문 일치는 참고용이에요. 의미가 통하는 다른 표현도 정답일 수 있어요. ${quiet() ? "" : "마이크는 브라우저 음성 인식을 사용하며 음성이 인식 서비스로 전송될 수 있어요."}</small></section>
+ ${preview != null && preview !== p.i ? btn("오늘 장면으로 돌아가기", "go:3", "gap") : `<div class="cluster gap">${btn(quiet() ? "읽기 완료" : "듣기 완료", "done:read", "soft")}${btn(quiet() ? "타이핑 완료" : "말하기 완료", "done:role", "primary")}</div>`}`
+  );
+}
+function compare(i, scene) {
+  const v = $("answer" + i).value;
+  if (!v.trim()) {
+    toast("먼저 답을 입력하세요.");
+    return;
+  }
+  const [en, ko] = scene.lines[i],
+    ok = norm(v) === norm(en);
+  $("detail" + i).open = true;
+  $("result" + i).textContent = ok
+    ? "예문과 일치해요."
+    : "예문과 달라요. 다시 연습할 수 있도록 단어장에 넣었어요.";
+  if (!ok) add(en, ko, true);
+  touch();
+}
+function listen(i, scene) {
+  if (quiet()) return;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const out = $("result" + i);
+  if (!SR) {
+    out.textContent = "이 브라우저는 음성 인식을 지원하지 않아요. 답을 입력해 주세요.";
+    return;
+  }
+  stop();
+  try {
+    const r = (voice = new SR());
+    r.lang = "en-US";
+    r.interimResults = false;
+    out.textContent = "듣고 있어요…";
+    r.onresult = (e) => {
+      if (phase(today()) !== 0) {
+        $("answer" + i).value = e.results[0][0].transcript;
+        compare(i, scene);
+      }
+    };
+    r.onerror = () => (out.textContent = "인식할 수 없어요. 마이크 권한을 확인하거나 직접 입력하세요.");
+    r.onend = () => {
+      if (out.textContent === "듣고 있어요…") out.textContent = "다시 시도해 주세요.";
+      voice = null;
+    };
+    r.start();
+  } catch {
+    out.textContent = "마이크를 사용할 수 없어요. 직접 입력하세요.";
+  }
+}
+function chat(p) {
+  const last = used().find((d) => d < day && phase(d) === 0 && state.logs[d].pos != null);
+  let extra =
+    last == null
+      ? ""
+      : course[Math.floor(state.logs[last].pos / 7) * 5 + Math.min(4, state.logs[last].pos % 7)].cards
+          .slice(0, 2)
+          .map((c) => c[0])
+          .join(" / ");
+  let prompt = `영어 초보인 나와 친구처럼 대화해 줘. 지금 상황은 ‘${p.scene.title}’. 목표는 ${goals[p.w]}야.
+내가 연습할 표현은 ${p.cards.map((c) => c[0]).join(" / ")}.
+${phase() === 2 ? "상황을 바꾸고 예상하지 못한 질문을 하나 넣어 줘. " + p.scene.goal : extra ? "지난번에 배운 " + extra + "도 복습할 기회를 줘." : "먼저 반갑게 인사한 뒤 짧은 질문으로 시작해 줘."}
+한 번에 쉬운 영어 한 문장만 천천히 말하고 내 답을 기다려. 내가 막히면 쉬운 영어로 다시 묻고 그 뒤에만 한국어 힌트를 줘. 내가 너에게도 질문하도록 유도해 줘. 다섯 번 주고받은 후 한 문장만 골라 한국어로 교정하고 내가 다시 써 보게 해 줘. 지금 먼저 말을 걸어 줘.`;
+  return (
+    head("GPT 회화", shift()) +
+    `<section class="panel"><h2>${esc(p.scene.title)}</h2><p>요청문을 복사해 ChatGPT 대화창에 붙여넣고 전송하세요. 음성 모드는 직접 켜 주세요. 대화를 마치면 돌아와서 체크하세요.</p>
+ <textarea rows="11" id="copyText" aria-label="회화 요청문">${esc(prompt)}</textarea>
+ <div class="cluster">${btn("1. 요청문 복사", "copy", "primary")}<a class="button" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">2. ChatGPT 열기 ↗</a></div>
+ <small class="gap">개인 진도와 대화 내용은 자동 전송되지 않아요. 교정받은 문장은 내 단어장에 직접 추가할 수 있어요.</small></section>${mark("chat", "회화 완료")}`
+  );
+}
+function route(p) {
+  return (
+    head("12주 과정", `${state.next} / 84일 완료`) +
+    `<p>매주 새 장면 5일, 점검 1일, 가벼운 복습 1일이에요. 미리 연습해도 진도는 바뀌지 않아요.</p>` +
+    topics
+      .map(
+        (
+          t,
+          w,
+        ) => `<details class="panel" ${p.w === w ? "open" : ""}><summary>${w + 1}주 · ${t}　<small>${Math.min(7, Math.max(0, state.next - 7 * w))} / 7일</small></summary>
+ <p>목표 · ${goals[w]}</p>${course
+   .slice(w * 5, w * 5 + 5)
+   .map(
+     (s, i) =>
+       `<div class="row item"><span class="body">${w * 7 + i < state.next ? "✓ " : ""}${i + 1}일 · ${esc(s.title)}</span>${btn("연습", "preview:" + (w * 5 + i), "small")}</div>`,
+   )
+   .join("")}
+ <p>6일 · 핵심 표현 5개 점검<br>7일 · 어려웠던 표현 복습</p></details>`,
+      )
+      .join("")
+  );
+}
+function stats(p) {
+  let days = used(),
+    streak = 0,
+    start = days[0] === day ? day : day - 1;
+  while (state.logs[start - streak]?.active) streak++;
+  let r = rate(day - 6, day, true),
+    total = rate(day - 6, day),
+    sum = days.reduce((s, d) => s + state.logs[d].seconds, 0);
+  const stat = (title, value, sub) =>
+    `<div class="panel"><small>${title}</small><div class="metric">${value}</div><small>${sub}</small></div>`;
+  const format = (r) => (r.n ? `${r.pct}% (${r.ok}/${r.n})` : "기록 대기");
+  return (
+    head("학습 통계", "이 브라우저 기준") +
+    `<div class="duo">${stat("연속 학습", streak + "일", "누적 " + days.length + "일 · 학습 활동 기준")}${stat("누적 측정 시간", Math.floor(sum / 60) + "분 " + (sum % 60) + "초", "오늘 " + Math.floor(log().seconds / 60) + "분 · 타이머 기준")}
+ ${stat("최근 7일 복습 성공률", format(total), "기억남 또는 쉬움으로 평가한 비율")}${stat("7일 뒤 기억률", format(r), "최근 7일 · 학습 7일 후 첫 복습만 집계")}</div>
+ <div class="panel"><h2>이번 주 학습 시간</h2><div class="bars">${Array.from({ length: 7 }, (_, i) => {
+   let d = day - 6 + i,
+     s = state.logs[d]?.seconds || 0;
+   return `<div>${Math.floor(s / 60)}분<i style="height:${Math.min(108, s * 0.03)}px"></i>${stamp(d)}</div>`;
+ }).join("")}</div>
+ <p>최근 7일과 직전 7일에 각각 10개 이상 복습하고 7일 뒤 기억률이 모두 90% 이상이면 5주차부터 최대 7개, 9주차부터 최대 8개로 늘려요. 최근 기억률이 80% 미만이거나 복습이 25개를 넘으면 3개로 줄여요.</p></div>
+ <div class="panel"><h2>주간 실전 점검</h2><p>${quiet() ? "실전 듣기와 말하기는 비번에 진행해 주세요." : '<a href="https://learnenglish.britishcouncil.org/free-resources/listening/a1" target="_blank" rel="noopener">처음 듣는 영어 대화 ↗</a>에서 핵심 정보 3개를 찾고 GPT 질문 5개에 각각 5초 안에 답해 보세요.'}</p>
+ ${topics.map((_, w) => `<details class="item" ${w === p.w ? "open" : ""}><summary>${w + 1}주 · ${topics[w]}</summary>${[3, 5].map((n, j) => `<label>${j ? "답한 질문" : "알아들은 정보"}<select data-score="${w}-${j}"><option value="">미기록</option>${Array.from({ length: n + 1 }, (_, v) => `<option value="${v}" ${state.scores?.[w + "-" + j] === String(v) ? "selected" : ""}>${v} / ${n}</option>`).join("")}</select></label>`).join("")}</details>`).join("")}</div>
+ <div class="panel"><h2>최근 활동</h2>${
+   days
+     .slice(0, 14)
+     .map(
+       (d) =>
+         `<div class="row item"><span>${iso(d)} · ${shift(d)}</span><small>${Math.floor(state.logs[d].seconds / 60)}분 · ${state.logs[d].total}개 복습 · ${state.logs[d].exam ? "주간 점검 " + Object.values(state.logs[d].exam).filter(Boolean).length + "/5 · " : ""}${state.logs[d].finished ? "완료" : "학습"}</small></div>`,
+     )
+     .join("") || "<p>카드 학습을 마치거나 타이머를 시작하세요.</p>"
+ }</div>`
+  );
+}
+function render() {
+  if (tab === 4 && quiet()) tab = 0;
+  nav();
+  $("page").innerHTML = [home, review, book, drill, chat, route, stats, cards][tab](plan());
+  if (tab === 2) list();
+}
+function go(t, i = null) {
+  stop();
+  tab = t;
+  preview = i;
+  revealAll = false;
+  hideMe = true;
+  if ([3, 4, 7].includes(t)) {
+    ensure();
+    save();
+  }
+  render();
+  $("page").focus({ preventScroll: true });
+  window.scrollTo(0, 0);
+}
+function prefs() {
+  const s = state.settings;
+  $("cycle").value = s.anchor == null ? "all" : "shift";
+  $("anchor").value = iso(s.anchor ?? day);
+  $("team").value = s.team;
+  $("limit").value = s.limit;
+  $("cycle").onchange();
+  $("settings").showModal();
+}
+$("cycle").onchange = () => {
+  $("rota").hidden = $("cycle").value === "all";
+  $("anchor").required = !$("rota").hidden;
+};
+$("shift").onclick = prefs;
+$("dismiss").onclick = () => $("settings").close();
+$("prefs").onsubmit = (e) => {
+  e.preventDefault();
+  const anchor = $("cycle").value === "shift" ? parse($("anchor").value) : null;
+  state.settings = {
+    anchor,
+    team: anchor == null ? "" : $("team").value,
+    limit: +$("limit").value,
+    configured: true,
+  };
+  if (!log().task.vocab) delete log().size;
+  save();
+  $("settings").close();
+  go(0);
+};
+function complete(id, flag = true) {
+  const p = ensure(),
+    l = log();
+  if (l.finished) {
+    go(0);
+    return;
+  }
+  if (flag && id === "vocab" && !l.task.vocab) p.cards.forEach(([en, ko]) => add(en, ko));
+  l.task[id] = flag;
+  touch();
+  go(0);
+}
+function roll() {
+  if (today() === day) return false;
+  pause();
+  save();
+  day = today();
+  $("settings").close();
+  go(0);
+  toast("한국 날짜가 바뀌어 오늘 일정으로 돌아왔어요.");
+  return true;
+}
+document.addEventListener("click", async (e) => {
+  let el = e.target.closest("[data-action]");
+  if (!el || roll()) return;
+  let [cmd, a] = el.dataset.action.split(":"),
+    n = Number(a),
+    p = plan(),
+    scene = course[preview ?? p.i],
+    l = log();
+  switch (cmd) {
+    case "go":
+      go(n);
+      break;
+    case "prefs":
+      prefs();
+      break;
+    case "check":
+      complete(a, !l.task[a]);
+      break;
+    case "done":
+      complete(a);
+      break;
+    case "finish":
+      if (!l.finished && jobs(p).every(([k]) => l.task[k])) {
+        l.finished = true;
+        state.next = Math.min(84, p.pos + 1);
+        pause();
+        touch();
+        render();
+        toast("오늘 학습을 마쳤어요.");
+      }
+      break;
+    case "preview":
+      go(3, n);
+      break;
+    case "reveal":
+      $("solution").hidden = false;
+      el.hidden = true;
+      break;
+    case "grade":
+      if (due()[0]) grade(due()[0], n);
+      render();
+      break;
+    case "retry":
+      l.retry.shift();
+      touch();
+      render();
+      break;
+    case "hit":
+    case "miss":
+      l.exam ??= {};
+      l.exam[n] = cmd === "hit";
+      if (cmd === "miss") add(...p.cards[n], true);
+      touch();
+      render();
+      break;
+    case "weak":
+      add(...p.cards[n], true);
+      touch();
+      toast("오늘 복습에 추가했어요.");
+      break;
+    case "word":
+      speak([p.cards[n][0]]);
+      break;
+    case "readCard":
+      speak([state.cards[n].en]);
+      break;
+    case "again":
+      state.cards[n].due = day;
+      save();
+      list();
+      toast("오늘 복습에 추가했어요.");
+      break;
+    case "remove":
+      if (confirm("이 항목과 복습 일정을 단어장에서 삭제할까요?")) {
+        state.cards.splice(n, 1);
+        for (let o of Object.values(state.logs))
+          if (o.retry) o.retry = o.retry.filter((v) => v !== n).map((v) => (v > n ? v - 1 : v));
+        save();
+        list();
+      }
+      break;
+    case "script":
+    case "mine":
+      if (cmd === "script") {
+        revealAll = !revealAll;
+        el.textContent = revealAll ? "대본 가리기" : "대본 보기";
+      } else {
+        hideMe = !hideMe;
+        el.textContent = hideMe ? "내 대사 보기" : "내 대사 가리기";
+      }
+      document.querySelectorAll("[data-mine]").forEach((d) => {
+        if (d.dataset.mine === "1" && cmd === "mine") d.open = !hideMe;
+        if (d.dataset.mine === "0" && cmd === "script") d.open = revealAll;
+      });
+      break;
+    case "other":
+    case "play":
+    case "line":
+      if (!quiet())
+        speak(
+          scene.lines
+            .filter((x, i) => cmd === "play" || (cmd === "line" ? i === n : !x[2]))
+            .map((x) => x[0]),
+          +$("repeat").value,
+        );
+      break;
+    case "stop":
+      stop();
+      break;
+    case "star":
+      add(...scene.lines[n].slice(0, 2));
+      touch();
+      toast("내 단어장에 저장했어요.");
+      break;
+    case "compare":
+      compare(n, scene);
+      break;
+    case "mic":
+      listen(n, scene);
+      break;
+    case "copy":
+      if (quiet()) break;
+      try {
+        await navigator.clipboard.writeText($("copyText").value);
+        toast("요청문을 복사했어요. ChatGPT 대화창에 붙여넣으세요.");
+      } catch {
+        $("copyText")?.select();
+        toast("선택된 요청문을 직접 복사하세요.");
+      }
+      break;
+  }
+});
+$("page").oninput = (e) => {
+  let el = e.target;
+  if (["filter", "weak"].includes(el.id)) list();
+  if (el.id === "variation") {
+    let l = log();
+    l.draft ??= {};
+    l.draft[course[preview ?? plan().i].id] = el.value;
+    touch();
+  }
+};
+$("page").onchange = (e) => {
+  if (e.target.id === "speed") {
+    state.speed = +e.target.value;
+    save();
+  }
+  let k = e.target.dataset.score;
+  if (k) {
+    state.scores ??= {};
+    state.scores[k] = e.target.value;
+    touch();
+  }
+};
+$("page").onsubmit = (e) => {
+  e.preventDefault();
+  let data = new FormData(e.target),
+    en = data.get("english").trim(),
+    ko = data.get("korean").trim();
+  if (!en || !ko) {
+    toast("영어와 뜻을 모두 입력하세요.");
+    return;
+  }
+  add(en, ko);
+  touch();
+  e.target.reset();
+  $("filter").value = "";
+  $("weak").checked = false;
+  list();
+  toast("단어장에 저장했어요.");
+};
+window.addEventListener("storage", (e) => {
+  if (e.key === key) {
+    pause();
+    load();
+    go(0);
+  } else if (e.key === inbox && e.newValue) {
+    collect();
+    if (tab === 2) list();
+  }
+});
+window.addEventListener("pagehide", () => {
+  stop();
+  if (interval) {
+    pause();
+    touch();
+  }
+});
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) {
+    load();
+    collect();
+    go(0);
+  }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    stop();
+    if (interval) {
+      pause();
+      touch();
+    }
+  } else roll();
+});
+setInterval(roll, 15000);
+render();
