@@ -127,11 +127,33 @@ module.exports = async function check(files, simulated) {
     assert.equal(await page.locator('[data-action="go:4"]').count(), 0);
     await action("go:3");
     assert.equal(await page.locator('[data-action^="mic:"],[data-action="play"]').count(), 0);
+    assert.equal(await page.locator("#page .reading:not([hidden])").count(), 6);
+    assert.equal(await page.locator('[data-mine="1"] .reading:visible').count(), 0);
     await action("go:0");
     await action("go:8");
     assert.equal(await page.locator('[data-action^="mic:"],[data-action="play"]').count(), 0);
+    assert.equal(await page.locator("[data-mine] .reading:not([hidden])").count(), 2);
     await action("done:muse");
     await action("go:7");
+    assert(
+      await page.evaluate(
+        () =>
+          wordSounds.size >= 2809 &&
+          course.every((s) =>
+            [...s.cards, ...s.lines].every(([en]) =>
+              en
+                .split(" → ")
+                .every(
+                  (part) =>
+                    /[가-힣]/.test(pronunciation(part)) &&
+                    (!/^[a-z]+$/i.test(part) || pronunciation(part).includes('class="ipa"')),
+                ),
+            ),
+          ),
+      ),
+      "Missing course pronunciation or IPA",
+    );
+    assert.equal(await page.locator("details.item .reading:visible").count(), 0);
     await action("done:vocab");
     await page.reload();
     await page.waitForFunction(() => typeof feedBusy !== "undefined" && !feedBusy);

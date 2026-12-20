@@ -167,6 +167,68 @@ try {
 } catch {
   /* Keep the existing course available. */
 }
+// Keep pronunciation separate from the text used for speech, grading and saved card IDs.
+const soundKey = (s) =>
+  s
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/[^a-z0-9']+/g, " ")
+    .trim();
+const wordSounds = new Map(Object.entries(typeof courseWords === "undefined" ? {} : courseWords));
+const phrases = new Map();
+function rememberSound(en, sound) {
+  if (typeof en === "string" && typeof sound === "string" && sound.trim())
+    phrases.set(soundKey(en), sound.trim());
+}
+function rememberScene(scene) {
+  for (const [en, , , sound] of scene.full || scene.lines || []) rememberSound(en, sound);
+}
+function textbookSounds(words, skits) {
+  for (const [en, sound] of Object.entries(words || {}))
+    if (typeof sound === "string" && sound.includes("|")) wordSounds.set(en, sound);
+  for (const s of skits) if (Array.isArray(s?.lines)) for (const l of s.lines) rememberSound(l?.en, l?.pr);
+}
+function savedSounds() {
+  for (const scene of catalog?.rows || []) rememberScene(scene);
+  for (const lesson of Object.values(state.logs)) if (lesson.muse) rememberScene(lesson.muse);
+  if (typeof courseSounds !== "undefined")
+    for (const [en, sound] of Object.entries(courseSounds)) rememberSound(en, sound);
+}
+savedSounds();
+function pronunciation(en, card) {
+  const k = soundKey(en);
+  const [ipa, hangul] = wordSounds.get(k)?.split("|") || [];
+  if (ipa && hangul) {
+    const stress = esc(hangul).replace(/&lt;b&gt;([^&<>]+)&lt;\/b&gt;/g, "<strong>$1</strong>");
+    return `${stress}<span class="ipa" lang="en-US" aria-label="미국식 발음기호 ${esc(ipa)}">/${esc(ipa)}/</span>`;
+  }
+  const line = phrases.get(k) || card?.reading || "";
+  const sound = line.replace(/\s*\((?:강세|연음)\s*[:：].*$/s, "");
+  return (
+    esc(sound) +
+    (card?.ipa && /^[a-z']+$/.test(k) ? `<span class="ipa" lang="en-US">/${esc(card.ipa)}/</span>` : "")
+  );
+}
+function english(en, card) {
+  return en
+    .split(/\s*→\s*/)
+    .map((part, i) => {
+      const sound = pronunciation(part, card);
+      const text = `<div class="en" lang="en-US">${esc(part)}</div><div class="reading"${sound ? "" : " hidden"}>${sound}</div>`;
+      return i ? `<div class="example">${text}</div>` : text;
+    })
+    .join("");
+}
+function updateReadings() {
+  // A learner may open a card or start typing while the textbook loads.
+  for (const el of document.querySelectorAll("#page .reading")) {
+    const sound = pronunciation(el.previousElementSibling.textContent);
+    if (sound) {
+      el.innerHTML = sound;
+      el.hidden = false;
+    }
+  }
+}
 async function refreshMuse(force = false) {
   if (!window.fetch || typeof Muse === "undefined" || feedBusy || document.hidden) return;
   const now = Date.now(),
@@ -185,7 +247,9 @@ async function refreshMuse(force = false) {
       signal: abort.signal,
     });
     if (!response.ok) throw Error("unavailable");
-    const data = Muse.read(await response.text());
+    const data = Muse.read(await response.text(), textbookSounds);
+    savedSounds();
+    updateReadings();
     if (!catalog || data.latest >= catalog.latest) {
       catalog = data;
       try {
@@ -452,7 +516,7 @@ function home(p) {
    .slice(0, 3)
    .map(
      ([en, ko], i) =>
-       `<div class="item">${i === 2 && p.muse ? '<span class="mark">뮤즈 응용</span>' : ""}<div class="en">${esc(en)}</div><small>${esc(ko)}</small></div>`,
+       `<div class="item">${i === 2 && p.muse ? '<span class="mark">뮤즈 응용</span>' : ""}${english(en)}<small>${esc(ko)}</small></div>`,
    )
    .join("")}
  <div class="inset"><b>다음 일정</b><small>${[1, 2, 3].map((k) => stamp(day + k) + " " + shift(day + k)).join("  ·  ")}</small></div>
@@ -469,7 +533,7 @@ function review(p) {
     retry = true;
     c = state.cards[log().retry[0]];
   }
-  const warmup = state.cards.slice(-3).map((c) => [c.en, c.ko]);
+  const warmup = state.cards.slice(-3).map((c) => [c.en, c.ko, c]);
   const dates = state.cards.filter((c) => c.due > day).map((c) => c.due);
   return (
     head("스마트 복습", `예정 ${due().length}개 · 다시 보기 ${log().retry?.length || 0}개`) +
@@ -477,10 +541,10 @@ function review(p) {
       ? `<section class="panel center"><span class="mark">${retry ? "오늘 틀린 표현 다시 보기" : stamp(c.due) + " 복습 · " + (c.step + 1) + "단계"}</span>
  <div class="prompt">${esc(c.ko)}</div><p>${quiet() ? "화면을 보고 영어로 떠올려 보세요." : "5초 안에 영어로 답해 보세요."}</p>
  <input id="guess" placeholder="영어 답 입력 (선택)" aria-label="복습 답" autocomplete="off"><div class="gap">${btn("정답 확인", "reveal", "primary")}</div>
- <div id="solution" hidden><div class="en gap">${esc(c.en)} ${audio("readCard:" + state.cards.indexOf(c))}</div><p>답과 비교한 뒤 기억한 정도를 골라 주세요.</p>
+ <div id="solution" hidden><div class="gap">${english(c.en, c)}${audio("readCard:" + state.cards.indexOf(c))}</div><p>답과 비교한 뒤 기억한 정도를 골라 주세요.</p>
  <div class="cluster gap" style="justify-content:center">${retry ? btn("다시 확인했어요 · 내일 복습", "retry", "primary") : ["모름", "어려움", "기억남", "쉬움"].map((t, i) => btn(t, "grade:" + i, i > 1 ? "soft" : "")).join("")}</div></div></section>`
       : `<section class="panel"><h2>오늘 예정된 복습이 없어요</h2><p>${dates.length ? "다음 복습은 " + stamp(Math.min(...dates)) + "이에요." : "첫날에는 오늘 표현을 미리 익히세요."} 뜻을 보고 영어를 떠올리세요.</p>
- ${(warmup.length ? warmup : p.cards.slice(0, 3)).map(([en, ko]) => `<details class="item"><summary>${esc(ko)}</summary><b class="en">${esc(en)}</b></details>`).join("")}</section>`) +
+ ${(warmup.length ? warmup : p.cards.slice(0, 3)).map(([en, ko, card]) => `<details class="item"><summary>${esc(ko)}</summary>${english(en, card)}</details>`).join("")}</section>`) +
     mark("review", "복습 마치기") +
     `<div class="panel"><h3>복습 간격</h3><p>기본 일정은 학습 1 · 3 · 7 · 14 · 30 · 60 · 90일 뒤예요. 늦게 풀면 실제 복습일부터 다음 간격을 계산해요. 모르면 처음부터, 어려우면 같은 단계로 내일 다시 봐요. 쉬우면 한 단계를 건너뛰어요.</p></div>`
   );
@@ -488,7 +552,7 @@ function review(p) {
 function book() {
   return (
     head("내 단어장", state.cards.length + "개 저장") +
-    `<section class="panel"><details><summary>＋ 단어 또는 표현 추가</summary><form id="newCard"><label>영어<input required maxlength="300" name="english"></label><label>한국어 뜻<input required maxlength="300" name="korean"></label><button class="primary">저장하고 내일부터 복습</button></form></details>
+    `<section class="panel"><details><summary>＋ 단어 또는 표현 추가</summary><form id="newCard"><label>영어<input required maxlength="300" name="english"></label><label>한국어 뜻<input required maxlength="300" name="korean"></label><label>한글 발음 또는 문장 연음 (선택)<input maxlength="400" name="reading" placeholder="교재에 없는 표현만 입력하세요"></label><label>단어의 미국식 IPA (선택)<input maxlength="90" name="ipa" placeholder="예) ˈtʃɪli"></label><button class="primary">저장하고 내일부터 복습</button></form></details>
  <p class="hint">교재의 NGSL 단어와 대사, 오늘의 카드, 틀린 문제를 한곳에 모아요.</p></section>
  <section class="panel"><input id="filter" type="search" aria-label="단어 검색" placeholder="영어 또는 한국어 검색"><label class="cluster"><input type="checkbox" id="weak">어려운 항목만</label><div id="entries"></div></section>`
   );
@@ -503,7 +567,7 @@ function list() {
       .map(
         (
           c,
-        ) => `<div class="row item"><div class="body"><small>${c.weak ? "다시 연습 · " : ""}${c.due == null ? "장기 복습 완료" : c.due <= day ? "복습할 차례" : "다음 복습 " + stamp(c.due)} · 오답 ${c.wrong}회</small><div class="en">${esc(c.en)}</div>${esc(c.ko)}</div>
+        ) => `<div class="row item"><div class="body"><small>${c.weak ? "다시 연습 · " : ""}${c.due == null ? "장기 복습 완료" : c.due <= day ? "복습할 차례" : "다음 복습 " + stamp(c.due)} · 오답 ${c.wrong}회</small>${english(c.en, c)}${esc(c.ko)}</div>
  ${audio("readCard:" + c.i)}${btn("오늘 복습", "again:" + c.i, "small")}${btn("삭제", "remove:" + c.i, "small")}</div>`,
       )
       .join("") || "<p>표시할 카드가 없어요.</p>";
@@ -520,7 +584,7 @@ function weeklyTest(p) {
      (
        [e, k],
        i,
-     ) => `<details class="item"><summary>${i + 1}. ${esc(k)}　${i in answers ? (answers[i] ? "✓ 성공" : "다시 연습") : ""}</summary><div class="en">${esc(e)}</div>
+     ) => `<details class="item"><summary>${i + 1}. ${esc(k)}　${i in answers ? (answers[i] ? "✓ 성공" : "다시 연습") : ""}</summary>${english(e)}
  <div class="cluster gap">${audio("word:" + i)}${i in answers ? "" : btn("막혔어요", "miss:" + i) + btn("기억났어요", "hit:" + i, "soft")}</div></details>`,
    )
    .join("")}
@@ -531,8 +595,8 @@ function cards(p) {
   if (p.dow === 5) return weeklyTest(p);
   return (
     head(p.weekly ? "이번 주 점검" : "오늘의 카드", `${p.w + 1}주차 · ${p.cards.length}개`) +
-    `<p>먼저 영어를 떠올리고 뜻을 눌러 확인하세요. 어려운 표현은 오늘 복습에 추가하세요.</p>
- <section class="panel">${p.cards.map(([e, k], i) => `<details class="item"><summary>${i + 1}. ${esc(k)} ${i === 2 && p.muse ? '<span class="mark">뮤즈 응용</span>' : ""}</summary><div class="en">${esc(e)}</div><div class="cluster gap">${audio("word:" + i)}${btn("다시 연습", "weak:" + i, "small")}</div></details>`).join("")}
+    `<p>먼저 영어를 떠올리고 뜻을 눌러 확인하세요. 단어 아래에는 한글 발음과 미국식 발음기호가, 문장 아래에는 이어 말할 때의 소리가 나와요.</p>
+ <section class="panel">${p.cards.map(([e, k], i) => `<details class="item"><summary>${i + 1}. ${esc(k)} ${i === 2 && p.muse ? '<span class="mark">뮤즈 응용</span>' : ""}</summary>${english(e)}<div class="cluster gap">${audio("word:" + i)}${btn("다시 연습", "weak:" + i, "small")}</div></details>`).join("")}
  <small class="gap">학습을 마치면 전체 카드가 단어장에 저장돼요. 새 항목은 내일부터 복습해요.</small></section>${mark("vocab", "카드 학습 완료")}`
   );
 }
@@ -546,7 +610,7 @@ function contextLines(scene) {
   if (!scene.full) return "";
   return `<details class="inset"><summary>상황극 전체 ${scene.full.length}줄 보기</summary>
  ${quiet() ? "" : btn("전체 상황극 듣기", "full", "small")}
- ${scene.full.map(([en, ko, me], i) => `<div class="item"><small>${me ? "나" : "상대"} ${i === scene.offset || i === scene.offset + 1 ? "· 오늘의 문답" : ""}</small><b>${esc(en)}</b><small>${esc(ko)}</small></div>`).join("")}</details>`;
+ ${scene.full.map(([en, ko, me], i) => `<div class="item"><small>${me ? "나" : "상대"} ${i === scene.offset || i === scene.offset + 1 ? "· 오늘의 문답" : ""}</small>${english(en)}<small>${esc(ko)}</small></div>`).join("")}</details>`;
 }
 function drill(p) {
   let scene = currentScene(p);
@@ -571,7 +635,7 @@ function drill(p) {
      ([en, ko, m], i) => `<div class="inset ${m ? "mine" : ""}">
  <div class="row"><b>${m ? "나" : "상대"} · ${i + 1}</b><div class="cluster">${audio("line:" + i)}${btn("＋ 단어장", "star:" + i, "small")}</div></div>
  ${m ? `<p>${esc(ko)}</p><input id="answer${i}" aria-label="대사 ${i + 1} 영어 답" autocomplete="off" placeholder="영어로 답하기"><div class="cluster">${btn("예문과 비교", "compare:" + i, "small")}${quiet() ? "" : btn("마이크로 답하기", "mic:" + i, "small")}</div><small role="status" id="result${i}"></small>` : ""}
- <details id="detail${i}" class="gap" data-mine="${m}" ${m ? (!hideMe ? "open" : "") : revealAll || quiet() ? "open" : ""}><summary>${m ? "예시 답변" : "대사와 뜻"}</summary><div class="en">${esc(en)}</div>${m ? "" : esc(ko)}</details></div>`,
+ <details id="detail${i}" class="gap" data-mine="${m}" ${m ? (!hideMe ? "open" : "") : revealAll || quiet() ? "open" : ""}><summary>${m ? "예시 답변" : "대사와 뜻"}</summary>${english(en)}${m ? "" : esc(ko)}</details></div>`,
    )
    .join("")}
  <div class="inset"><b>새로운 상황</b><p>${esc(scene.goal)} ${quiet() ? "영어로 한 줄 적어 보세요." : ""}</p><textarea aria-label="응용 답변" id="variation" placeholder="나만의 답변" rows="2">${esc(log().draft?.[scene.id] || "")}</textarea></div>
@@ -643,7 +707,7 @@ function chat(p) {
     .join(" / ")}.
 ${p.muse ? `두 번째 연습에서는 ‘${p.muse.title}’ 장면으로 전환해 줘. 네 대사는 “${p.muse.lines.find((l) => !l[2])[0]}”이고, 내가 “${p.muse.card[0]}”를 직접 말하도록 유도해 줘. ${p.muse.lines[0][2] ? "이 장면은 내가 먼저 시작할게." : "네가 먼저 시작해 줘."} 내 답은 미리 말하지 마.` : ""}
 ${phase() === 2 ? "상황을 바꾸고 예상하지 못한 질문을 하나 넣어 줘. " + p.scene.goal : extra ? "지난번에 배운 " + extra + "도 복습할 기회를 줘." : "먼저 반갑게 인사한 뒤 짧은 질문으로 시작해 줘."}
-한 번에 쉬운 영어 한 문장만 천천히 말하고 내 답을 기다려. 내가 막히면 쉬운 영어로 다시 묻고 그 뒤에만 한국어 힌트를 줘. 내가 너에게도 질문하도록 유도해 줘. 다섯 번 주고받은 후 한 문장만 골라 한국어로 교정하고 내가 다시 써 보게 해 줘. 지금 먼저 말을 걸어 줘.`;
+한 번에 쉬운 영어 한 문장만 천천히 말하고 내 답을 기다려. 내가 막히면 쉬운 영어로 다시 묻고 그 뒤에만 한국어 힌트를 줘. 내가 너에게도 질문하도록 유도해 줘. 다섯 번 주고받은 후 한 문장만 골라 한국어로 교정하고 내가 다시 써 보게 해 줘. 교정할 때만 문장 밑에 미국식 연음과 약화를 반영한 한글 발음을, 핵심 단어 밑에 한글 발음과 미국식 IPA를 적어 줘. 발음 표기는 화면에만 표시하고 소리 내어 읽지 마. 지금 먼저 말을 걸어 줘.`;
   return (
     head("GPT 회화", shift()) +
     `<section class="panel"><h2>${esc(p.scene.title)}</h2><p>요청문을 복사해 ChatGPT 대화창에 붙여넣고 전송하세요. 음성 모드는 직접 켜 주세요. 대화를 마치면 돌아와서 체크하세요.</p>
@@ -959,7 +1023,14 @@ $("page").onsubmit = (e) => {
     toast("영어와 뜻을 모두 입력하세요.");
     return;
   }
-  add(en, ko);
+  const card = add(en, ko);
+  const reading = data.get("reading").trim(),
+    ipa = data
+      .get("ipa")
+      .trim()
+      .replace(/^\/|\/$/g, "");
+  if (reading) card.reading = reading;
+  if (ipa) card.ipa = ipa;
   touch();
   e.target.reset();
   $("filter").value = "";

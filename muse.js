@@ -30,7 +30,7 @@ const Muse = (() => {
       .replaceAll("’", "'")
       .match(/[a-z]+(?:'[a-z]+)?/g) || [];
   const simple = (w) => w.replace(/'(s|re|ll|d|m|ve)$/, "");
-  function read(html) {
+  function read(html, onSounds) {
     let batches = array(html, "BATCHES")
       .filter((b) => Number.isSafeInteger(b?.id) && /^\d{4}-\d{2}-\d{2}$/.test(b.date))
       .sort((a, b) => b.date.localeCompare(a.date))
@@ -45,7 +45,18 @@ const Muse = (() => {
       seen = new Set(),
       counts = new Map(),
       rows = [];
-    for (const skit of array(html, "SKITS")) {
+    const skits = array(html, "SKITS");
+    if (onSounds) {
+      let words = {};
+      try {
+        const literal = /\b(?:var|let|const)\s+NGSL_PRON\s*=\s*(\{[^\r\n]*?\})\s*;/.exec(html);
+        if (literal) words = JSON.parse(literal[1]);
+      } catch {
+        // Missing optional audio guides should never prevent a lesson.
+      }
+      onSounds(words, skits);
+    }
+    for (const skit of skits) {
       if (!skit || !Number.isSafeInteger(skit.id) || skit.id <= 0 || seen.has(skit.id)) continue;
       const batch = skit.batch ?? 1;
       if (!dates.has(batch)) continue;
@@ -64,6 +75,7 @@ const Muse = (() => {
         l.en.trim(),
         l.ko.trim(),
         Number(l.me === 1 || l.me === true || l.who === "나"),
+        text(l.pr, 900) ? l.pr.trim() : "",
       ]);
       if (!lines.some((l) => l[2]) || !lines.some((l) => !l[2])) continue;
       seen.add(skit.id);

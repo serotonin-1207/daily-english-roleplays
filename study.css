@@ -325,6 +325,32 @@ dialog {
   letter-spacing: 0;
   line-height: 1.45;
 }
+.reading {
+  margin: 3px 0 6px;
+  color: #08665c;
+  font-size: 16px;
+  line-height: 1.55;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+.reading strong {
+  font-weight: 800;
+}
+.reading .ipa {
+  display: inline-block;
+  margin-left: 8px;
+  color: #45576b;
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 16px;
+}
+.reading + .example {
+  margin-top: 10px;
+  padding-left: 12px;
+  border-left: 3px solid #aad5ca;
+}
+.example .en {
+  font-size: 17px;
+}
 .center {
   text-align: center;
   padding: 32px 12px;
