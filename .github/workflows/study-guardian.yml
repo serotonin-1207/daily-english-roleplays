@@ -1,0 +1,99 @@
+name: Study Guardian
+run-name: Study Guardian · ${{ github.event_name }} · ${{ github.ref_name }}
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # 00:30 UTC = 09:30 Asia/Seoul
+    - cron: '30 0 * * *'
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: 'Rebuild the unchanged site after a passing audit'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: study-guardian-main
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      head: ${{ steps.test.outputs.head }}
+      digest: ${{ steps.test.outputs.digest }}
+      repair: ${{ steps.test.outputs.repair }}
+      date: ${{ steps.test.outputs.date }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install pinned browser test dependency
+        run: npm ci --prefix .github/study --ignore-scripts --no-audit --no-fund
+      - id: test
+        name: Test a simulated loss and the proposed site in isolated Chrome
+        run: node .github/study/guard.cjs check
+
+  publish:
+    needs: audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.audit.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reproduce only the browser-tested repair
+        if: needs.audit.outputs.repair == 'true'
+        env:
+          AUDITED_HEAD: ${{ needs.audit.outputs.head }}
+          AUDITED_DIGEST: ${{ needs.audit.outputs.digest }}
+        run: |
+          node .github/study/guard.cjs apply
+          git add -- index.html study.html study.js study.css course.js study-link.js muse.js
+          git diff --cached --stat
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Restore missing English study integration'
+      - name: Push without overwriting concurrent changes
+        if: needs.audit.outputs.repair == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUDITED_HEAD: ${{ needs.audit.outputs.head }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$AUDITED_HEAD"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin HEAD:refs/heads/main
+          git show -1 --format='### 복구 커밋 %h' --stat >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify the live site and request a Pages build if needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPAIRED: ${{ needs.audit.outputs.repair }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: node .github/study/verify.cjs
+      - name: Check that today's Muse lesson was published
+        if: github.event_name == 'schedule'
+        env:
+          LATEST: ${{ needs.audit.outputs.date }}
+        run: |
+          today=$(TZ=Asia/Seoul date +%F)
+          if [[ "$LATEST" != "$today" ]]; then
+            echo "::error::Expected Muse lesson $today, latest published lesson $LATEST. The next push will be checked separately."
+            echo "오늘 교재 미확인 · 최신 회차 $LATEST. 뮤즈가 게시하면 다시 검사합니다." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "✓ 한국 시간 $today 새 회차 확인" >> "$GITHUB_STEP_SUMMARY"
