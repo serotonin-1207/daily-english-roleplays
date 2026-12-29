@@ -244,6 +244,51 @@ module.exports = async function check(files, simulated) {
       return dates;
     });
     assert.deepEqual(dates, [1, 3, 7, 14, 30, 60, 90]);
+    // Practice one lesson early on a duty day. Calendar activity stays on that day.
+    await page.evaluate(() => {
+      state.settings.anchor = day;
+      state.next = 1;
+      // Start with a fresh calendar after simulating 90 days of review above.
+      state.logs = { [day]: { pos: 0, finished: true, task: {}, seconds: 0, total: 0, ok: 0 } };
+      state.cards = [];
+      go(0);
+    });
+    await action("ahead");
+    await action("go:7");
+    await action("done:vocab");
+    await action("go:3");
+    assert.equal(
+      await page.locator('[data-action^="mic:"],[data-action="play"],[data-action="go:4"]').count(),
+      0,
+    );
+    await page.fill("#variation", "Practice tomorrow");
+    await action("done:role");
+    await page.reload();
+    await page.waitForFunction(() => typeof feedBusy !== "undefined" && !feedBusy);
+    await action("ahead");
+    assert(
+      await page.evaluate(() => {
+        if (!log().finished || log().pos !== 0 || state.logs[day + 1] || !lesson().task.role) return false;
+        const next = plan();
+        day++;
+        resumeAhead();
+        return (
+          !ahead &&
+          !quiet() &&
+          state.next === 1 &&
+          plan().pos === 1 &&
+          log().task.vocab &&
+          !log().task.role &&
+          !log().task.chat &&
+          !log().task.review &&
+          !log().finished &&
+          !log().active &&
+          log().draft[next.scene.id] === "Practice tomorrow" &&
+          plan().muse?.id === next.muse?.id
+        );
+      }),
+      "Advance study must preserve today's completion and leave off-day practice open",
+    );
     assert.deepEqual(errors, []);
     return latest;
   } finally {

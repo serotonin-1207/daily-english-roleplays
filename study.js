@@ -118,8 +118,40 @@ function phase(d = day) {
 function shift(d = day) {
   return ["당번", "첫 비번", "둘째 비번", "일반"][phase(d)];
 }
-const quiet = () => phase() === 0;
+const quiet = () => phase() === 0 || (ahead && phase(day + 1) === 0);
 const log = () => (state.logs[day] ??= { seconds: 0, ok: 0, total: 0, task: {} });
+// Calendar activity and due dates always use log(). Only lesson work can move forward.
+let ahead = false;
+const lesson = () => (ahead ? state.ahead : log());
+function resumeAhead() {
+  ahead = false;
+  const pending = state.ahead;
+  if (!pending || pending.started >= day || pending.pos !== state.next || log().finished) return;
+  if (!pending.size) {
+    delete state.ahead;
+    save();
+    return;
+  }
+  const { started, silent, task, ...work } = pending;
+  const credit = { ...task };
+  // Reading and typing do not fulfill an off-day listening or speaking task.
+  if (silent !== quiet()) {
+    delete credit.read;
+    delete credit.role;
+    delete credit.muse;
+  }
+  Object.assign(log(), work, { task: credit, prepared: true });
+  delete state.ahead;
+  save();
+}
+function openAhead() {
+  if (!log().finished || ahead) return;
+  $("notice").hidden = true;
+  ahead = true;
+  state.ahead ??= { started: day, pos: state.next, task: {}, silent: quiet() };
+  go(0);
+}
+resumeAhead();
 const used = () =>
   Object.keys(state.logs)
     .map(Number)
@@ -189,6 +221,7 @@ function textbookSounds(words, skits) {
   for (const s of skits) if (Array.isArray(s?.lines)) for (const l of s.lines) rememberSound(l?.en, l?.pr);
 }
 function savedSounds() {
+  if (state.ahead?.muse) rememberScene(state.ahead.muse);
   for (const scene of catalog?.rows || []) rememberScene(scene);
   for (const lesson of Object.values(state.logs)) if (lesson.muse) rememberScene(lesson.muse);
   if (typeof courseSounds !== "undefined")
@@ -268,6 +301,7 @@ async function refreshMuse(force = false) {
   }
 }
 function lessonAt(pos) {
+  if (state.ahead?.pos === pos && state.ahead.muse) return state.ahead;
   return Object.values(state.logs)
     .reverse()
     .find((l) => l.pos === pos && l.muse);
@@ -275,7 +309,13 @@ function lessonAt(pos) {
 function recommend(pos, w, base) {
   const prior = lessonAt(pos);
   if (prior) return prior.muse;
-  if (!catalog || typeof Muse === "undefined" || log().finished || log().task.vocab || log().muse === null)
+  if (
+    !catalog ||
+    typeof Muse === "undefined" ||
+    lesson().finished ||
+    lesson().task.vocab ||
+    lesson().muse === null
+  )
     return null;
   const tier = Muse.level(rate(day - 13, day), rate(day - 13, day, true), state.scores || {});
   const excluded = new Set(
@@ -289,7 +329,7 @@ function recommendation(p) {
   const s = p.muse;
   if (p.weekly) return "";
   if (!s) {
-    if (log().muse === null || log().finished || log().task.vocab) return "";
+    if (lesson().muse === null || lesson().finished || lesson().task.vocab) return "";
     return `<div class="inset row"><small>${feedBusy ? "뮤즈의 최신 영어 상황극 확인 중…" : feedError ? "교재를 불러오지 못해 기본 수업으로 진행해요." : "지금 수준에 맞는 새 장면이 없어 기본 수업으로 진행해요."}</small>${feedBusy ? "" : btn("다시 확인", "sync", "small")}</div>`;
   }
   const reason = s.hits.length
@@ -299,14 +339,14 @@ function recommendation(p) {
       : "문장 길이와 단어 난이도로 선택";
   return `<section class="panel" aria-label="뮤즈 응용 학습"><div class="row"><span class="mark">뮤즈 응용 · 5분</span><small>${esc(s.date)} · ${typeof Muse === "undefined" ? "맞춤 문답" : esc(Muse.levels[s.tier])}</small></div>
  <h2 class="gap">${esc(s.title)}</h2>
- <div class="row gap"><span class="body">${reason}</span>${btn(log().task.muse ? "✓ 다시 연습" : quiet() ? "무음으로 연습" : "대화 연습", "go:8", "primary")}</div>
+ <div class="row gap"><span class="body">${reason}</span>${btn(lesson().task.muse ? "✓ 다시 연습" : quiet() ? "무음으로 연습" : "대화 연습", "go:8", "primary")}</div>
  <details class="gap"><summary>선정 기준과 교재 정보</summary>
  <small>최근 14회차에서 주제와 문장 길이, 어휘 난이도, 단어장의 오답을 비교해요. 복습 기록과 주간 실전 점검 결과가 쌓이면 문장 길이를 조절해요. 학습을 시작한 장면은 유지해요.</small>
  <small>교재 ${s.batch}회차 ${s.number}번 · ${s.offset + 1}~${s.offset + 2}번째 대사 · ${feedError ? "이전에 저장한 자료 사용" : catalog ? "최신 교재 " + esc(catalog.latest) : "저장된 수업"}</small>
  ${btn("교재 다시 확인", "sync", "small gap")}</details></section>`;
 }
 function plan() {
-  const l = log(),
+  const l = lesson(),
     pos = l.pos ?? state.next,
     w = Math.floor((pos % 84) / 7),
     dow = pos % 7;
@@ -337,9 +377,9 @@ function plan() {
 }
 function ensure(pin = true) {
   const p = plan();
-  log().pos ??= p.pos;
-  log().size ??= p.cards.length;
-  if (pin && !p.weekly && log().muse === undefined) log().muse = p.muse;
+  lesson().pos ??= p.pos;
+  lesson().size ??= p.cards.length;
+  if (pin && !p.weekly && lesson().muse === undefined) lesson().muse = p.muse;
   return p;
 }
 const norm = (s) =>
@@ -461,7 +501,7 @@ function nav() {
     .map((t, i) =>
       quiet() && i === 4
         ? ""
-        : `<button data-action="go:${i}" ${tab === i ? 'aria-current="page"' : ""}>${icon(i)}${i === 3 && quiet() ? "무음 훈련" : t}</button>`,
+        : `<button data-action="go:${i}" ${tab === i && !(ahead && i === 0) ? 'aria-current="page"' : ""}>${icon(i)}${i === 3 && ahead ? "예습 훈련" : i === 3 && quiet() ? "무음 훈련" : t}</button>`,
     )
     .join("");
   timerLabel();
@@ -481,14 +521,38 @@ function jobs(p) {
       light ? 3 : 10,
       1,
     ],
-    ["vocab", p.weekly ? "이번 주 표현 5개 점검" : `오늘의 카드 ${p.cards.length}개`, light ? 3 : 10, 7],
+    [
+      "vocab",
+      p.weekly ? "이번 주 표현 5개 점검" : `${ahead ? "예습" : "오늘의"} 카드 ${p.cards.length}개`,
+      light ? 3 : 10,
+      7,
+    ],
     ["read", quiet() ? "대화 읽기와 뜻 확인" : "대본 가리고 듣기", light ? 2 : p.muse ? 10 : 15, 3],
     ["role", quiet() ? "내 대사 타이핑" : "내 역할로 답하기", light ? 2 : 10, 3],
     ...(p.muse ? [["muse", quiet() ? "뮤즈 응용 · 타이핑" : "뮤즈 응용 · 문답", 5, 8]] : []),
     ...(quiet() || light ? [] : [["chat", phase() === 2 ? "조건 바꿔 GPT와 대화" : "GPT와 역할극", 15, 4]]),
   ];
 }
+function aheadHome(p) {
+  const l = lesson();
+  const items = jobs(p).filter(([id]) => id !== "review" && id !== "chat");
+  const done = items.filter(([id]) => l.task[id]).length;
+  const next = items.find(([id]) => !l.task[id]);
+  const note =
+    quiet() && phase(day + 1) !== 0
+      ? "오늘은 무음으로 예습해요. 카드 완료 기록과 응용 답변은 저장되고, 내일은 비번 과제가 열려요."
+      : "완료한 과제는 내일도 체크돼요. 복습은 예정된 날짜에 진행하세요.";
+  return `<div class="hero">${art}<span class="mark">${p.w + 1}주차 · ${p.dow + 1}일째</span>
+  <h2>${esc(p.title)}</h2><small>${stamp(day + 1)} · ${shift(day + 1)} 수업</small>
+  <p>${note}</p>
+  <div class="cluster gap">${next ? btn(next[1] + " 시작", "go:" + next[3], "primary") : "<b>✓ 예습 완료</b>" + btn("오늘로 돌아가기", "backToday", "primary")}</div></div>
+  <section class="panel"><div class="row"><h2>예습할 과제</h2><b>${done} / ${items.length}</b></div>
+  <div class="bar"><i style="width:${(done / items.length) * 100}%"></i></div>
+  ${items.map(([id, label, m, t]) => `<div class="row item"><div class="body"><small>${m}분</small>${btn(label, "go:" + t, "link")}${id === "muse" ? `<small>${esc(p.muse.title)}</small>` : ""}</div>${btn(l.task[id] ? "✓ 완료" : "완료 표시", "check:" + id, l.task[id] ? "soft small" : "small")}</div>`).join("")}
+  <small class="gap">예습 시간은 오늘 기록에 포함돼요. 새 카드는 학습한 다음 날부터 복습해요.</small></section>`;
+}
 function home(p) {
+  if (ahead) return aheadHome(p);
   let l = log(),
     items = jobs(p),
     done = items.filter((a) => l.task[a[0]]).length,
@@ -503,14 +567,15 @@ function home(p) {
     `<div class="hero">${art}<span class="mark">${p.pos >= 84 ? "이어 학습 · " : ""}${p.w + 1}주차 · ${p.dow + 1}일째</span>
  <h2>${esc(p.title)}</h2><small>${goals[p.w]}　·　${items.reduce((s, a) => s + a[2], 0)}분</small>
  <p>${quiet() ? "오늘은 소리 없이 공부해요. 회화는 비번에 이어가요." : phase() === 2 ? "둘째 비번이에요. 같은 내용을 다르게 말해 보세요." : "짧게 대답하고 상대에게도 질문해 보세요."}</p>
- <div class="cluster gap">${l.finished ? "<b>✓ 오늘 수업 완료</b>" : next ? btn(next[1] + " 시작", "go:" + next[3], "primary") : btn("오늘 학습 완료", "finish", "primary")}</div></div>
+ <div class="cluster gap">${l.finished ? `<b>✓ 오늘 수업 완료</b>${btn(state.ahead ? "내일 예습 이어보기" : "내일 학습 미리 하기", "ahead", "primary")}` : next ? btn(next[1] + " 시작", "go:" + next[3], "primary") : btn("오늘 학습 완료", "finish", "primary")}</div></div>
+ ${l.prepared ? `<div class="inset">예습한 내용을 불러왔어요. 남은 과제부터 이어가세요.</div>` : ""}
  ${recommendation(p)}
  ${br || due().length > 25 ? `<div class="inset">밀린 복습은 10분만 해도 괜찮아요. 새 수업은 다음 날 이어 가도 돼요.</div>` : ""}
  <div class="duo"><section class="panel"><div class="row"><h2>오늘 할 일</h2><b>${done} / ${items.length}</b></div>
  <div class="bar"><i style="width:${(done / items.length) * 100}%"></i></div>
  ${items.map(([id, label, m, t], i) => `<div class="row item"><div class="body"><small>${i < 2 ? "오전 10시" : "오후 3시 30분"} · ${m}분</small>${btn(label, "go:" + t, "link")}</div>${btn(l.task[id] ? "✓ 완료" : "완료 표시", "check:" + id, l.task[id] ? "soft small" : "small")}</div>`).join("")}
  ${!l.finished && !next ? btn("오늘 학습 완료", "finish", "primary gap") : ""}
- <small class="gap">${l.finished ? (state.next === 84 ? "12주 과정을 마쳤어요. 내일부터 기본 주제를 다시 돌며 새 응용 장면으로 공부해요." : "내일 다음 수업이 열려요.") : "마친 항목에 체크하세요. 완료 후 다음 날 진도가 넘어가요."}</small></section>
+ <small class="gap">${l.finished ? (state.next === 84 ? "12주 과정을 마쳤어요. 내일부터 기본 주제를 다시 돌며 새 응용 장면으로 공부해요." : "다음 수업을 미리 시작할 수 있어요. 예습한 내용은 내일 이어집니다.") : "마친 항목에 체크하세요. 완료 후 다음 날 진도가 넘어가요."}</small></section>
  <section class="panel"><div class="row"><h2>오늘의 표현</h2>${btn("카드 열기", "go:7", "small")}</div>
  ${p.cards
    .slice(0, 3)
@@ -525,7 +590,7 @@ function home(p) {
 }
 const audio = (action) => (quiet() ? "" : btn("듣기", action, "small"));
 const mark = (id, label) =>
-  `<div class="row gap">${btn("‹ 오늘의 학습", "go:0")}${btn(log().task[id] ? "✓ 완료 · 돌아가기" : label, "done:" + id, "primary")}</div>`;
+  `<div class="row gap">${btn(ahead ? "‹ 예습 목록" : "‹ 오늘의 학습", "go:0")}${btn(lesson().task[id] ? "✓ 완료 · 돌아가기" : label, "done:" + id, "primary")}</div>`;
 function review(p) {
   let c = due()[0],
     retry = false;
@@ -573,7 +638,7 @@ function list() {
       .join("") || "<p>표시할 카드가 없어요.</p>";
 }
 function weeklyTest(p) {
-  const answers = log().exam || {},
+  const answers = lesson().exam || {},
     attempts = Object.keys(answers).length;
   return (
     head("주간 점검", topics[p.w]) +
@@ -588,13 +653,16 @@ function weeklyTest(p) {
  <div class="cluster gap">${audio("word:" + i)}${i in answers ? "" : btn("막혔어요", "miss:" + i) + btn("기억났어요", "hit:" + i, "soft")}</div></details>`,
    )
    .join("")}
- </section>${attempts === 5 ? mark("vocab", "점검 완료") : btn("오늘의 학습으로", "go:0", "gap")}`
+ </section>${attempts === 5 ? mark("vocab", "점검 완료") : btn(ahead ? "예습 목록으로" : "오늘의 학습으로", "go:0", "gap")}`
   );
 }
 function cards(p) {
   if (p.dow === 5) return weeklyTest(p);
   return (
-    head(p.weekly ? "이번 주 점검" : "오늘의 카드", `${p.w + 1}주차 · ${p.cards.length}개`) +
+    head(
+      p.weekly ? "이번 주 점검" : ahead ? "예습 카드" : "오늘의 카드",
+      `${p.w + 1}주차 · ${p.cards.length}개`,
+    ) +
     `<p>먼저 영어를 떠올리고 뜻을 눌러 확인하세요. 단어 아래에는 한글 발음과 미국식 발음기호가, 문장 아래에는 이어 말할 때의 소리가 나와요.</p>
  <section class="panel">${p.cards.map(([e, k], i) => `<details class="item"><summary>${i + 1}. ${esc(k)} ${i === 2 && p.muse ? '<span class="mark">뮤즈 응용</span>' : ""}</summary>${english(e)}<div class="cluster gap">${audio("word:" + i)}${btn("다시 연습", "weak:" + i, "small")}</div></details>`).join("")}
  <small class="gap">학습을 마치면 전체 카드가 단어장에 저장돼요. 새 항목은 내일부터 복습해요.</small></section>${mark("vocab", "카드 학습 완료")}`
@@ -638,7 +706,7 @@ function drill(p) {
  <details id="detail${i}" class="gap" data-mine="${m}" ${m ? (!hideMe ? "open" : "") : revealAll || quiet() ? "open" : ""}><summary>${m ? "예시 답변" : "대사와 뜻"}</summary>${english(en)}${m ? "" : esc(ko)}</details></div>`,
    )
    .join("")}
- <div class="inset"><b>새로운 상황</b><p>${esc(scene.goal)} ${quiet() ? "영어로 한 줄 적어 보세요." : ""}</p><textarea aria-label="응용 답변" id="variation" placeholder="나만의 답변" rows="2">${esc(log().draft?.[scene.id] || "")}</textarea></div>
+ <div class="inset"><b>새로운 상황</b><p>${esc(scene.goal)} ${quiet() ? "영어로 한 줄 적어 보세요." : ""}</p><textarea aria-label="응용 답변" id="variation" placeholder="나만의 답변" rows="2">${esc(lesson().draft?.[scene.id] || "")}</textarea></div>
  <small>예문 일치는 참고용이에요. 의미가 통하는 다른 표현도 정답일 수 있어요. ${quiet() ? "" : "마이크는 브라우저 음성 인식을 사용하며 음성이 인식 서비스로 전송될 수 있어요."}</small></section>
  ${tab === 8 ? (preview !== null ? btn("과정표로 돌아가기", "go:5", "gap") : mark("muse", "응용 연습 완료")) : preview != null && preview !== p.i ? btn("오늘 장면으로 돌아가기", "go:3", "gap") : `<div class="cluster gap">${btn(quiet() ? "읽기 완료" : "듣기 완료", "done:read", "soft")}${btn(quiet() ? "타이핑 완료" : "말하기 완료", "done:role", "primary")}</div>`}`
   );
@@ -722,7 +790,7 @@ function route(p) {
       "12주 과정",
       `${Math.min(84, state.next)} / 84일 완료${state.next > 84 ? " · 추가 " + (state.next - 84) + "일" : ""}`,
     ) +
-    `<p>매주 새 장면 5일, 점검 1일, 가벼운 복습 1일이에요. 미리 연습해도 진도는 바뀌지 않아요.</p>` +
+    `<p>매주 새 장면 5일, 점검 1일, 가벼운 복습 1일이에요. 과정표에서 연습하면 진도는 바뀌지 않아요. 예습을 저장하려면 오늘 수업을 마친 뒤 ‘내일 학습 미리 하기’를 누르세요.</p>` +
     topics
       .map(
         (
@@ -781,7 +849,10 @@ function render() {
   nav();
   const p = plan();
   if (tab === 8 && !p.muse && preview === null) tab = 0;
-  $("page").innerHTML = [home, review, book, drill, chat, route, stats, cards, drill][tab](p);
+  const banner = ahead
+    ? `<div class="row pad"><b>내일 예습</b>${btn("‹ 오늘로 돌아가기", "backToday", "small soft")}</div>`
+    : "";
+  $("page").innerHTML = banner + [home, review, book, drill, chat, route, stats, cards, drill][tab](p);
   if (tab === 2) list();
 }
 function go(t, i = null) {
@@ -822,6 +893,7 @@ $("prefs").onsubmit = (e) => {
     limit: +$("limit").value,
     configured: true,
   };
+  ahead = false;
   if (!log().task.vocab) delete log().size;
   save();
   $("settings").close();
@@ -829,7 +901,7 @@ $("prefs").onsubmit = (e) => {
 };
 function complete(id, flag = true) {
   const p = ensure(id !== "review"),
-    l = log();
+    l = lesson();
   if (l.finished) {
     go(0);
     return;
@@ -844,6 +916,7 @@ function roll() {
   pause();
   save();
   day = today();
+  resumeAhead();
   refreshMuse();
   $("settings").close();
   go(0);
@@ -853,12 +926,20 @@ function roll() {
 document.addEventListener("click", async (e) => {
   let el = e.target.closest("[data-action]");
   if (!el || roll()) return;
+  if (el.closest("#nav") && el.dataset.action !== "go:3") ahead = false;
   let [cmd, a] = el.dataset.action.split(":"),
     n = Number(a),
     p = plan(),
     scene = currentScene(p),
-    l = log();
+    l = lesson();
   switch (cmd) {
+    case "ahead":
+      openAhead();
+      break;
+    case "backToday":
+      ahead = false;
+      go(0);
+      break;
     case "sync":
       refreshMuse(true);
       toast("최신 교재를 확인하고 있어요.");
@@ -870,18 +951,28 @@ document.addEventListener("click", async (e) => {
       prefs();
       break;
     case "check":
+      if (
+        ahead &&
+        a === "vocab" &&
+        p.dow === 5 &&
+        !l.task.vocab &&
+        Object.keys(l.exam || {}).length !== 5
+      ) {
+        go(7);
+        break;
+      }
       complete(a, !l.task[a]);
       break;
     case "done":
       complete(a);
       break;
     case "finish":
-      if (!l.finished && jobs(p).every(([k]) => l.task[k])) {
+      if (!ahead && !l.finished && jobs(p).every(([k]) => l.task[k])) {
         l.finished = true;
         state.next = p.pos + 1;
         pause();
         touch();
-        render();
+        go(0);
         toast("오늘 학습을 마쳤어요.");
       }
       break;
@@ -996,7 +1087,7 @@ $("page").oninput = (e) => {
   let el = e.target;
   if (["filter", "weak"].includes(el.id)) list();
   if (el.id === "variation") {
-    let l = log();
+    let l = lesson();
     l.draft ??= {};
     l.draft[currentScene(plan()).id] = el.value;
     touch();
@@ -1042,6 +1133,7 @@ window.addEventListener("storage", (e) => {
   if (e.key === key) {
     pause();
     load();
+    resumeAhead();
     go(0);
   } else if (e.key === inbox && e.newValue) {
     collect();
@@ -1058,6 +1150,7 @@ window.addEventListener("pagehide", () => {
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) {
     load();
+    resumeAhead();
     collect();
     go(0);
   }
