@@ -82,9 +82,25 @@ module.exports = async function check(files, simulated) {
         throw Error("Missing site controls or Firebase reference");
       return { date, en: EN_SKITS.length, ko: KO_SKITS.length };
     });
+    await page.waitForSelector("#listView .word-guide li");
+    assert(
+      await page.evaluate(() => {
+        const rows = WordGuide.rows("It's chilly today, isn't it?");
+        return (
+          rows.length === 5 &&
+          rows.every((row) => row.ipa && row.h && row.meaning) &&
+          document.querySelectorAll("#listView .word-guide").length ===
+            document.querySelectorAll("#listView .bubble").length
+        );
+      }),
+      "Missing textbook word guides",
+    );
     await click("#listView .save-study");
     await click("#tabReview");
     await page.waitForSelector("#reviewCard .save-study");
+    assert.equal(await page.locator("#reviewCard .word-guide:visible").count(), 0);
+    await click("#revealAllBtn");
+    await page.waitForSelector("#reviewCard .word-guide li");
     await click("#tabNgsl");
     await click("#ngslTable .save-study");
     await click("#tabQuiz");
@@ -95,6 +111,7 @@ module.exports = async function check(files, simulated) {
     await page.waitForFunction(() =>
       JSON.parse(localStorage.getItem("der.study.inbox") || "[]").some((x) => x[2] === true),
     );
+    await page.waitForSelector("#quizDetails .word-guide li");
     await click("#langKoBtn");
     await click("#tabList");
     assert(
@@ -128,6 +145,17 @@ module.exports = async function check(files, simulated) {
     await action("go:3");
     assert.equal(await page.locator('[data-action^="mic:"],[data-action="play"]').count(), 0);
     assert.equal(await page.locator("#page .reading:not([hidden])").count(), 6);
+    await page.waitForSelector("#page .word-guide li");
+    assert.equal(await page.locator('[data-mine="1"] .word-guide:visible').count(), 0);
+    assert(
+      await page.evaluate(() =>
+        course.every((s) =>
+          [...s.cards, ...s.lines].every(([en]) =>
+            WordGuide.rows(en).every((w) => w.ipa && w.meaning && w.h),
+          ),
+        ),
+      ),
+    );
     assert.equal(await page.locator('[data-mine="1"] .reading:visible').count(), 0);
     await action("go:0");
     await action("go:8");

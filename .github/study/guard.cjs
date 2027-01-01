@@ -5,7 +5,15 @@ const fs = require("node:fs");
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const base = "6656ee94493f0f4ca3bb18b0cf35dff0625416ab";
-const managed = ["study.html", "study.js", "study.css", "course.js", "study-link.js", "muse.js"];
+const managed = [
+  "study.html",
+  "study.js",
+  "study.css",
+  "course.js",
+  "study-link.js",
+  "muse.js",
+  "word-guide.js",
+];
 const all = ["index.html", ...managed];
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -113,7 +121,7 @@ function repairAssets(html) {
   let before = html.indexOf("</head>");
   assert(before > 0, "Missing study document head");
   // Restore a dropped dependency at its original position. Retain newer query strings.
-  for (const name of ["study.js", "muse.js", "course.js", "study.css"]) {
+  for (const name of ["study.js", "word-guide.js", "muse.js", "course.js", "study.css"]) {
     const tag = new RegExp(
       name.endsWith(".js")
         ? "<script\\b[^>]*src=[\"'](?:\\./)?" +
@@ -127,7 +135,8 @@ function repairAssets(html) {
       before = hit.index;
       continue;
     }
-    const restoreTag = tag.exec(original)[0];
+    const restoreTag =
+      name === "word-guide.js" ? '<script defer src="word-guide.js?v=1"></script>' : tag.exec(original)[0];
     html = html.slice(0, before) + restoreTag + "\n" + html.slice(before);
   }
   return html;
@@ -189,7 +198,7 @@ async function run() {
   assert.equal(mode, "check");
   summary(`## Study Guardian · ${version.slice(0, 10)}`);
   const simulated = selfTest();
-  summary("✓ 모의 복구 통과 · 연결 코드와 학습 파일 6개 복원, 본문 보존 및 중복 방지");
+  summary("✓ 모의 복구 통과 · 연결 코드와 학습 파일 7개 복원, 본문 보존 및 중복 방지");
   const check = require("./browser.cjs");
   await check(simulated, true);
   const latest = await check(files, false);

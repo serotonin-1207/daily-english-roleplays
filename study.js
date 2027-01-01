@@ -216,6 +216,7 @@ function rememberScene(scene) {
   for (const [en, , , sound] of scene.full || scene.lines || []) rememberSound(en, sound);
 }
 function textbookSounds(words, skits) {
+  if (typeof WordGuide !== "undefined") WordGuide.register(skits);
   for (const [en, sound] of Object.entries(words || {}))
     if (typeof sound === "string" && sound.includes("|")) wordSounds.set(en, sound);
   for (const s of skits) if (Array.isArray(s?.lines)) for (const l of s.lines) rememberSound(l?.en, l?.pr);
@@ -235,6 +236,10 @@ function pronunciation(en, card) {
     const stress = esc(hangul).replace(/&lt;b&gt;([^&<>]+)&lt;\/b&gt;/g, "<strong>$1</strong>");
     return `${stress}<span class="ipa" lang="en-US" aria-label="미국식 발음기호 ${esc(ipa)}">/${esc(ipa)}/</span>`;
   }
+  if (/^[a-z']+$/.test(k) && typeof WordGuide !== "undefined" && !card?.reading && !card?.ipa) {
+    const item = WordGuide.lookup(en.replace(/[.!?]+$/, ""));
+    if (item.ipa && item.h) return `${esc(item.h)}<span class="ipa" lang="en-US">/${esc(item.ipa)}/</span>`;
+  }
   const line = phrases.get(k) || card?.reading || "";
   const sound = line.replace(/\s*\((?:강세|연음)\s*[:：].*$/s, "");
   return (
@@ -242,12 +247,13 @@ function pronunciation(en, card) {
     (card?.ipa && /^[a-z']+$/.test(k) ? `<span class="ipa" lang="en-US">/${esc(card.ipa)}/</span>` : "")
   );
 }
-function english(en, card) {
+function english(en, card, translation = "") {
   return en
     .split(/\s*→\s*/)
-    .map((part, i) => {
+    .map((part, i, parts) => {
       const sound = pronunciation(part, card);
-      const text = `<div class="en" lang="en-US">${esc(part)}</div><div class="reading"${sound ? "" : " hidden"}>${sound}</div>`;
+      const guide = typeof WordGuide !== "undefined" && /\s/.test(part.trim()) ? WordGuide.html(part) : "";
+      const text = `<div class="en" lang="en-US">${esc(part)}</div><div class="reading"${sound ? "" : " hidden"}>${sound}</div>${translation && i === parts.length - 1 ? `<small>${esc(translation)}</small>` : ""}${guide}`;
       return i ? `<div class="example">${text}</div>` : text;
     })
     .join("");
@@ -581,7 +587,7 @@ function home(p) {
    .slice(0, 3)
    .map(
      ([en, ko], i) =>
-       `<div class="item">${i === 2 && p.muse ? '<span class="mark">뮤즈 응용</span>' : ""}${english(en)}<small>${esc(ko)}</small></div>`,
+       `<div class="item">${i === 2 && p.muse ? '<span class="mark">뮤즈 응용</span>' : ""}${english(en, null, ko)}</div>`,
    )
    .join("")}
  <div class="inset"><b>다음 일정</b><small>${[1, 2, 3].map((k) => stamp(day + k) + " " + shift(day + k)).join("  ·  ")}</small></div>
@@ -632,7 +638,7 @@ function list() {
       .map(
         (
           c,
-        ) => `<div class="row item"><div class="body"><small>${c.weak ? "다시 연습 · " : ""}${c.due == null ? "장기 복습 완료" : c.due <= day ? "복습할 차례" : "다음 복습 " + stamp(c.due)} · 오답 ${c.wrong}회</small>${english(c.en, c)}${esc(c.ko)}</div>
+        ) => `<div class="row item"><div class="body"><small>${c.weak ? "다시 연습 · " : ""}${c.due == null ? "장기 복습 완료" : c.due <= day ? "복습할 차례" : "다음 복습 " + stamp(c.due)} · 오답 ${c.wrong}회</small>${english(c.en, c, c.ko)}</div>
  ${audio("readCard:" + c.i)}${btn("오늘 복습", "again:" + c.i, "small")}${btn("삭제", "remove:" + c.i, "small")}</div>`,
       )
       .join("") || "<p>표시할 카드가 없어요.</p>";
@@ -678,7 +684,7 @@ function contextLines(scene) {
   if (!scene.full) return "";
   return `<details class="inset"><summary>상황극 전체 ${scene.full.length}줄 보기</summary>
  ${quiet() ? "" : btn("전체 상황극 듣기", "full", "small")}
- ${scene.full.map(([en, ko, me], i) => `<div class="item"><small>${me ? "나" : "상대"} ${i === scene.offset || i === scene.offset + 1 ? "· 오늘의 문답" : ""}</small>${english(en)}<small>${esc(ko)}</small></div>`).join("")}</details>`;
+ ${scene.full.map(([en, ko, me], i) => `<div class="item"><small>${me ? "나" : "상대"} ${i === scene.offset || i === scene.offset + 1 ? "· 오늘의 문답" : ""}</small>${english(en, null, ko)}</div>`).join("")}</details>`;
 }
 function drill(p) {
   let scene = currentScene(p);
@@ -703,7 +709,7 @@ function drill(p) {
      ([en, ko, m], i) => `<div class="inset ${m ? "mine" : ""}">
  <div class="row"><b>${m ? "나" : "상대"} · ${i + 1}</b><div class="cluster">${audio("line:" + i)}${btn("＋ 단어장", "star:" + i, "small")}</div></div>
  ${m ? `<p>${esc(ko)}</p><input id="answer${i}" aria-label="대사 ${i + 1} 영어 답" autocomplete="off" placeholder="영어로 답하기"><div class="cluster">${btn("예문과 비교", "compare:" + i, "small")}${quiet() ? "" : btn("마이크로 답하기", "mic:" + i, "small")}</div><small role="status" id="result${i}"></small>` : ""}
- <details id="detail${i}" class="gap" data-mine="${m}" ${m ? (!hideMe ? "open" : "") : revealAll || quiet() ? "open" : ""}><summary>${m ? "예시 답변" : "대사와 뜻"}</summary>${english(en)}${m ? "" : esc(ko)}</details></div>`,
+ <details id="detail${i}" class="gap" data-mine="${m}" ${m ? (!hideMe ? "open" : "") : revealAll || quiet() ? "open" : ""}><summary>${m ? "예시 답변" : "대사와 뜻"}</summary>${english(en, null, m ? "" : ko)}</details></div>`,
    )
    .join("")}
  <div class="inset"><b>새로운 상황</b><p>${esc(scene.goal)} ${quiet() ? "영어로 한 줄 적어 보세요." : ""}</p><textarea aria-label="응용 답변" id="variation" placeholder="나만의 답변" rows="2">${esc(lesson().draft?.[scene.id] || "")}</textarea></div>

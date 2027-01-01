@@ -67,7 +67,7 @@ jobs:
           AUDITED_DIGEST: ${{ needs.audit.outputs.digest }}
         run: |
           node .github/study/guard.cjs apply
-          git add -- index.html study.html study.js study.css course.js study-link.js muse.js
+          git add -- index.html study.html study.js study.css course.js study-link.js muse.js word-guide.js
           git diff --cached --stat
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Restore missing English study integration'
       - name: Push without overwriting concurrent changes

@@ -1,6 +1,23 @@
 // Only saved textbook items enter the study notebook.
 (() => {
   const key = "der.study.inbox";
+  // Muse rebuilds the textbook daily. Load the shared word guide from this persistent bridge.
+  const guide = document.createElement("script");
+  guide.src = new URL("word-guide.js?v=1", document.currentScript.src).href;
+  guide.onload = () => {
+    WordGuide.register(EN_SKITS);
+    for (const node of document.querySelectorAll("#listView,#reviewCard,#quizCard")) decorateWords(node);
+  };
+  document.head.append(guide);
+  function decorateWords(node) {
+    if (langMode !== "en" || typeof WordGuide === "undefined") return;
+    for (const section of node.querySelectorAll(".bubble, #quizDetails")) {
+      const words = section.querySelector(".words, .correct-words");
+      const en = section.querySelector(".en, .correct-en");
+      if (en && words && !words.querySelector(".word-guide"))
+        words.insertAdjacentHTML("beforeend", WordGuide.html(en.textContent));
+    }
+  }
   function queue(en, ko, missed = false) {
     try {
       let items = JSON.parse(localStorage.getItem(key) || "[]");
@@ -23,6 +40,7 @@
   }
   function decorate(node) {
     if (langMode !== "en") return;
+    decorateWords(node);
     for (const el of node.querySelectorAll(".dialogue .bubble")) {
       if (el.querySelector(".save-study")) continue;
       const k = el.querySelector(".ko"),
@@ -46,6 +64,7 @@
     obs.observe(el, { childList: true, subtree: true });
   }
   new MutationObserver(() => {
+    decorateWords(document.getElementById("quizCard"));
     const feedback = document.getElementById("quizFeedback");
     if (
       langMode === "en" &&

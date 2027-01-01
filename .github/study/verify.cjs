@@ -64,7 +64,7 @@ async function verify() {
     if (!wrong.length) {
       sameHead();
       summary(
-        `✓ [공개 사이트](${site})의 교재 및 학습 파일 6개가 검증된 커밋 [${version.slice(0, 10)}](https://github.com/${repo}/commit/${version})와 일치합니다.`,
+        `✓ [공개 사이트](${site})의 교재 및 학습 파일 7개가 검증된 커밋 [${version.slice(0, 10)}](https://github.com/${repo}/commit/${version})와 일치합니다.`,
       );
       return;
     }
